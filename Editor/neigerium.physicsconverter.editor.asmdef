@@ -2,9 +2,10 @@
     "name": "neigerium.physicsconverter",
     "rootNamespace": "",
     "references": [
-        "GUID:406190ab8ee569c46bc05a890e5127a0",
         "GUID:62ced99b048af7f4d8dfe4bed8373d76",
-        "GUID:a462ac87cc773634185d5fe96185b8b8"
+        "GUID:a462ac87cc773634185d5fe96185b8b8",
+        "GUID:ad1b4ae1d7d1d464cb55273457911063",
+        "GUID:48f296cb68864b441879fa49d43df732"
     ],
     "includePlatforms": [
         "Editor"

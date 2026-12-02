@@ -1,3 +1,6 @@
+## v.1.0.0
+- MagicaCloth2から独自Physicsに変更。
+
 ## v.0.4.0
 - MA ShapeChangerのDeleteを再現。
 - 実験用に入れていたMagicaClothのBoneCloth、AutomaticMeshが入っていたので削除。（揺れ具合が変わるため）

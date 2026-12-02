@@ -1,19 +1,15 @@
 ## Physics Converter  
-VRC用にセットアップしたアバターのPhysboneをMagicaCloth2に変換し、  
+VRC用にセットアップしたアバターのPhysboneを別パッケージのImitatedPhysicsに変換し、  
 VirtualMotionCaptureで使用するためのエクスポーターです。  
-  
-MagicaClothはPhysboneのHinge、Polarに該当する角度制限がないため、スカートなどの貫通具合も変わります。  
-貫通が目立つ場合は手動でMeshClothを設定してください。
+※MagicaCloth2への変換は仕様的に厳しい衣装が目立ってきたため終了しました。
 
-現在は揺れ具合はPhysboneより少し柔らか目になるように変換しています。  
-  
-揺れ具合ではなく明らかに向き等がおかしい場合は、  
+揺れ具合等おかしい場合は、  
 使用しているアバターと衣装のBOOTH URL、どの部分がおかしいか等を添えてIssueを立てていただけると検討するかもしれません。  
   
 UnityのCloth、VRM SpringBoneは別途設定してあればそのまま出力され動作します。
   
 ### 必要なもの
-- [MagicaCloth2](https://assetstore.unity.com/packages/tools/physics/magica-cloth-2-242307)   
+- [Imitated Physics](https://github.com/Snow1226/ImitatedPhysics)   
 - [ModularAvatar](https://modular-avatar.nadena.dev/ja)  
 プロジェクトに事前にインポートしておいてください。
 
@@ -24,28 +20,17 @@ VRChat Creater CompanionまたはALCOMをインストールし、
 [VPM Repository](https://snow1226.github.io/vpm-repos/)  
 
 ### 使い方
-UnityProjectを開き、ツールバーのTool→Neigerium→Physics Converter(Physbone to MagicaCloth2)を選択し、変換ウインドウを開いてください。  
+UnityProjectを開き、ツールバーのTool→Neigerium→Physics Converterを選択し、変換ウインドウを開いてください。  
 Target Avatarに変換したいVRC用アバターをドラッグ＆ドロップで入れるとボタンが出てきます。  
-- Convert & Export Avatar : 変換から出力までを行います。  
-- Convert Avatar : 変換のみを行います。揺れ具合や貫通の確認・調整をしたい場合はこちらを押してください。  
-  
-TargetAvatarにConvertAvatarで変換したアバターを入れるとExport Avatarのボタンが出てきますので、こちらを押すとアバターデータの出力が行われます。  
-
-- DestroyObjectSetting : アバター直下でVRC以外では不要なオブジェクトを選択します。（例：LightLimiｔChanger・VirtualLens等）  
+- Avatar Convert : VRC用アバターをVMC等で使用できる形へ変換を行います。  
+-- ModularAvatar BakeAvatar ：　通常オンのままで使用します。オフにするとPhysBoneの変換のみ行います。
+-- Add HandCollider ： PhysBoneの手コライダーを再現するために、手の指先にコライダーを追加します。揺れもの側にAllowCollisionが設定されている必要があります。
+-- Add GrabController : 手に揺れものを掴むためのGrabControllerを追加します。揺れもの側にAllow Grabが設定されている必要があります。
+-- 変換時に削除するオブジェクト : アバター直下でVRC以外では不要なオブジェクトを選択します。（例：LightLimiｔChanger・VirtualLens等）  
 事前にEditorOnlyにしてあれば選択する必要はありません。
 
-### MagicaCloth2のMeshClothについて
-ほぼ確実に貫通を防げるMeshClothについてはスクリプトから設定することができないため、  
-必要に応じて手動で設定してください。
-基本的にコライダーと揺れ具合はそれっぽく転送されていますので、スカートについているMagicaClothをMeshClothに変更し、
-揺れる箇所のペイントを行うだけで貫通を防げるようになると思います。
- 
-### PhysboneのInside Boundについて  
-同様の機能がないため、変換後はそのコライダーは削除されます。
-袖の回転制御等で使用しているためPlaneで囲む等の代替案を検討しましたが、  
-MagicaCloth側にIgnoreTransformに代替する機能がないため、  
-現在は削除する形で変換しています。
 
-### ChilloutVR、Warudoでの使用について
-要求Unityバージョンが異なるため、MagicaCloth2へ変換後にそれぞれのプロジェクトにアバターデータを移す必要があります。  
-そのままでは利用できませんのでご注意ください。
+- Expout : VMCMod向けの出力を行います。上記で変換したアバターをTargetAvatarに入れます。（変換時に自動で入ります）  
+  
+
+

@@ -1,18 +1,19 @@
-using MagicaCloth2;
+using nadena.dev.ndmf;
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UnityEditor;
+using UnityEditor.PackageManager;
 using UnityEditorInternal;
 using UnityEngine;
+using UnityEngine.Networking;
 using VRC.SDK3.Avatars.Components;
 using VRC.SDK3.Dynamics.Constraint.Components;
 using PhysBone = VRC.SDK3.Dynamics.PhysBone.Components.VRCPhysBone;
 using PhysBoneCollider = VRC.SDK3.Dynamics.PhysBone.Components.VRCPhysBoneCollider;
-using nadena.dev.ndmf;
-
+/*
 #if UNITY_EDITOR
 namespace Neigerium.PhysicsConverter.Editor
 {
@@ -45,10 +46,17 @@ namespace Neigerium.PhysicsConverter.Editor
         private bool _notConvertInactivePB = false;
         private bool _ignoreTransformConvert = false;
 
-        [MenuItem("Tools/Neigerium/Physics Converter(Physbone to MagicaCloth2)")]
+        private const string _versionURL = "https://raw.githubusercontent.com/Snow1226/PhysicsConverter/refs/heads/main/package.json";
+        private static PhysicsConverterVersion _currentVersion;
+        private static PhysicsConverterVersion _latestVersion;
+
+        [MenuItem("Tools/Neigerium/Physics Converter")]
         public static void Init()
         {
             var window = GetWindow<AvatarConvertWindow>("Physics Converter");
+            GetCurrentVersion();
+            CoroutineHandler.StartStaticCoroutine(GetLatestVersion());
+
         }
 
         private void OnEnable()
@@ -70,6 +78,33 @@ namespace Neigerium.PhysicsConverter.Editor
         {
             using(new GUILayout.VerticalScope())
             {
+                // Version Section
+                using (new GUILayout.VerticalScope())
+                {
+                    if(_currentVersion != null)
+                    {
+                        if (_latestVersion != null)
+                        {
+                            if (_currentVersion.version != _latestVersion.version)
+                            {
+                                GUIStyle style = new GUIStyle(EditorStyles.label);
+                                style.normal.textColor = Color.red;
+                                EditorGUILayout.LabelField($"Current Version : {_currentVersion.version} => Latest Version : {_latestVersion.version}", style);
+                            }
+                            else
+                                EditorGUILayout.LabelField($"Current Version : {_currentVersion.version}");
+                        }
+                        else
+                        {
+                            CoroutineHandler.StartStaticCoroutine(GetLatestVersion());
+                        }
+                        EditorGUILayout.Space(10);
+                    }
+                    else
+                        GetCurrentVersion();
+
+                }
+
                 _convertWindowScrollPosition = EditorGUILayout.BeginScrollView(_convertWindowScrollPosition);
                 //////////////////////////////////////////////////////////////////////////////////////////
                 // for VMC
@@ -488,6 +523,72 @@ namespace Neigerium.PhysicsConverter.Editor
                 UnityEditor.EditorUtility.DisplayDialog("VMCMod Avatar Save", "Avatar出力完了", "OK");
             }
         }
+
+        private static void GetCurrentVersion()
+        {
+            var packages = UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages();
+            foreach (var package in packages)
+            {
+                if (package.name == "neigerium.physicsconverter")
+                {
+                    _currentVersion = new PhysicsConverterVersion()
+                    {
+                        name = package.name,
+                        displayName = package.displayName,
+                        version = package.version
+                    };
+                    break;
+                }
+            }
+        }
+
+        private static IEnumerator GetLatestVersion()
+        {
+            using (UnityWebRequest webRequest = UnityWebRequest.Get(_versionURL))
+            {
+                yield return webRequest.SendWebRequest();
+                if (webRequest.result != UnityWebRequest.Result.ConnectionError)
+                {
+                    var versionJson = webRequest.downloadHandler.text;
+                    //parse
+                    Debug.Log(versionJson);
+                    _latestVersion = JsonUtility.FromJson<PhysicsConverterVersion>(versionJson);
+                }
+            }
+        }
+
+        // reference to
+        // https://github.com/Unity-Technologies/EndlessRunnerSampleGame/blob/master/Assets/Scripts/CoroutineHandler.cs
+        public class CoroutineHandler : MonoBehaviour
+        {
+            protected static CoroutineHandler m_Instance;
+            public static CoroutineHandler Instance
+            {
+                get
+                {
+                    if (m_Instance == null)
+                    {
+                        var o = new GameObject("CoroutineHandler")
+                        {
+                            hideFlags = HideFlags.HideAndDontSave
+                        };
+                        m_Instance = o.AddComponent<CoroutineHandler>();
+                    }
+                    return m_Instance;
+                }
+            }
+
+            public void OnDisable()
+            {
+                if (m_Instance) Destroy(m_Instance.gameObject);
+            }
+
+            public static Coroutine StartStaticCoroutine(IEnumerator coroutine)
+            {
+                return Instance.StartCoroutine(coroutine);
+            }
+        }
     }
 }
 #endif
+*/

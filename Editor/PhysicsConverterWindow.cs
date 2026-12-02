@@ -1,0 +1,648 @@
+using Neigerium.PhysicsConverter.Editor;
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Networking;
+
+public sealed class PhysicsConverterWindow : EditorWindow
+{
+    [SerializeField] private GameObject source;
+    [SerializeField] private GameObject exportSource;
+    [SerializeField] private bool bakeModularAvatar = true;
+    [SerializeField] private bool addHandCollider = true;
+    [SerializeField] private bool addGrabController = true;
+    private PhysBoneConverter.Result result;
+    private string error;
+    private Vector2 scroll;
+    private bool converting;
+    private bool exporting;
+    private string exportError;
+    private string exportMessage;
+    [SerializeField] private WindowMode selectedMode;
+
+    private enum WindowMode
+    {
+        AvatarConvert,
+        Export
+    }
+    private HashSet<string> checkedChildNames = new HashSet<string>(StringComparer.Ordinal);
+    [SerializeField] private GameObject childListSource;
+    private Vector2 childListScroll;
+
+    private const string _versionURL = "https://raw.githubusercontent.com/Snow1226/PhysicsConverter/refs/heads/main/package.json";
+    private static PackageVersion _currentVersion;
+    private static PackageVersion _latestVersion;
+
+    private const string _imitatedPhysicsVersionURL = "https://raw.githubusercontent.com/Snow1226/ImitatedPhysics/refs/heads/main/package.json";
+    private static PackageVersion _currentImitatedPhysicsVersion;
+    private static PackageVersion _latestImitatedPhysicsVersion;
+    private static GUIStyle _versionButtonStyle;
+    private bool versionRequestStarted;
+
+
+    [MenuItem("Tools/Neigerium/Physics Converter")]
+    private static void Open()
+    {
+        var window = GetWindow<PhysicsConverterWindow>("Physics Converter");
+        window.minSize = new Vector2(365f, 205f);
+        if (Selection.activeGameObject && !EditorUtility.IsPersistent(Selection.activeGameObject))
+            window.source = Selection.activeGameObject;
+    }
+
+    private void OnGUI()
+    {
+        scroll = EditorGUILayout.BeginScrollView(scroll);
+
+        // The title spans both version rows.
+        using (new GUILayout.HorizontalScope())
+        {
+            var titleStyle = new GUIStyle(EditorStyles.boldLabel)
+            {
+                fontSize = 20,
+                alignment = TextAnchor.MiddleLeft,
+                padding = new RectOffset(4, 10, 0, 0)
+            };
+            GUILayout.Label("Physics\nConverter", titleStyle,
+                GUILayout.Width(120f), GUILayout.Height(64f));
+            using (new GUILayout.VerticalScope())
+            {
+                if (_currentVersion != null)
+                    DrawVersionButton("PhysicsConverter", _currentVersion, _latestVersion ?? _currentVersion);
+                if (_currentImitatedPhysicsVersion != null)
+                    DrawVersionButton("ImitatedPhysics", _currentImitatedPhysicsVersion,
+                        _latestImitatedPhysicsVersion ?? _currentImitatedPhysicsVersion);
+            }
+        }
+        if (!versionRequestStarted)
+        {
+            versionRequestStarted = true;
+            CoroutineHandler.StartStaticCoroutine(GetLatestVersion());
+        }
+        EditorGUILayout.Space(5f);
+
+        DrawModeSelector();
+        EditorGUILayout.Space(10f);
+
+        if (selectedMode == WindowMode.AvatarConvert)
+        {
+            EditorGUI.BeginChangeCheck();
+            source = (GameObject)EditorGUILayout.ObjectField("Target Avatar", source, typeof(GameObject), true);
+            if (EditorGUI.EndChangeCheck())
+            {
+                result = null;
+                error = null;
+            }
+
+            EditorGUILayout.Space(10f);
+            EditorGUILayout.LabelField("Convert Option", EditorStyles.boldLabel);
+            bakeModularAvatar = EditorGUILayout.ToggleLeft("Modular Avatar BakeAvatar", bakeModularAvatar);
+            addHandCollider = EditorGUILayout.ToggleLeft("Add HandCollider", addHandCollider);
+            addGrabController = EditorGUILayout.ToggleLeft("Add GrabController", addGrabController);
+            EditorGUILayout.Space(10f);
+
+            bool playing = EditorApplication.isPlayingOrWillChangePlaymode;
+            if (playing)
+                EditorGUILayout.HelpBox("Edit Mode で実行してください。", MessageType.Warning);
+
+            using (new EditorGUI.DisabledScope(!source || EditorUtility.IsPersistent(source) || playing || converting))
+            {
+                if (GUILayout.Button("Convert", GUILayout.Height(26f)))
+                    QueueConversion();
+            }
+
+            EditorGUILayout.Space(10f);
+            DrawChildObjectList();
+
+            if (!string.IsNullOrEmpty(error))
+                EditorGUILayout.HelpBox(error, MessageType.Error);
+
+            if (result != null && result.Root)
+            {
+                EditorGUILayout.HelpBox(
+                    $"{result.Root.name} に PhysBone {result.BoneCount} 件、コライダー {result.ColliderCount} 件、Constraint {result.ConstraintCount} 件を移行しました。",
+                    MessageType.Info);
+                foreach (string warning in result.Warnings)
+                    EditorGUILayout.HelpBox(warning, MessageType.Warning);
+            }
+        }
+
+        if (selectedMode == WindowMode.Export)
+        {
+            exportSource = (GameObject)EditorGUILayout.ObjectField("Target Avatar", exportSource, typeof(GameObject), true);
+            EditorGUILayout.Space(10f);
+            using (new EditorGUI.DisabledScope(!exportSource || EditorApplication.isPlayingOrWillChangePlaymode || exporting || converting))
+            {
+                if (GUILayout.Button("Export for VMC Mod", GUILayout.Height(26f)))
+                    SaveAvatar(exportSource);
+            }
+        }
+
+        if (selectedMode == WindowMode.Export)
+        {
+            if (!string.IsNullOrEmpty(exportError))
+                EditorGUILayout.HelpBox(exportError, MessageType.Error);
+            if (!string.IsNullOrEmpty(exportMessage))
+                EditorGUILayout.HelpBox(exportMessage, MessageType.Info);
+        }
+
+        EditorGUILayout.EndScrollView();
+    }
+
+    private void SaveAvatar(GameObject avatar)
+    {
+        string path = EditorUtility.SaveFilePanel("VMCMod Avatar Save", "", avatar.name, "avatar");
+        if (string.IsNullOrEmpty(path))
+            return;
+        exportError = null;
+        exportMessage = null;
+        exporting = true;
+        EditorApplication.delayCall += () =>
+        {
+            try
+            {
+                VmcAvatarExporter.Save(avatar, path);
+                if (this)
+                    exportMessage = "Avatar を保存しました。\n" + path;
+            }
+            catch (Exception exception)
+            {
+                if (this)
+                    exportError = exception.Message;
+                Debug.LogException(exception);
+            }
+            finally
+            {
+                if (this)
+                {
+                    exporting = false;
+                    Repaint();
+                }
+            }
+        };
+    }
+
+    private void DrawModeSelector()
+    {
+        using (new GUILayout.HorizontalScope(EditorStyles.helpBox))
+        {
+            DrawModeButton("AvatarConvert", WindowMode.AvatarConvert);
+            DrawModeButton("Export", WindowMode.Export);
+        }
+    }
+
+    private void DrawModeButton(string label, WindowMode mode)
+    {
+        var rect = GUILayoutUtility.GetRect(GUIContent.none, GUIStyle.none,
+            GUILayout.Height(EditorGUIUtility.singleLineHeight + 8f), GUILayout.ExpandWidth(true));
+        bool selected = selectedMode == mode;
+        if (Event.current.type == EventType.Repaint)
+        {
+            var background = selected
+                ? new Color(0.24f, 0.52f, 0.94f)
+                : EditorGUIUtility.isProSkin ? new Color(0.18f, 0.18f, 0.18f) : new Color(0.78f, 0.78f, 0.78f);
+            EditorGUI.DrawRect(rect, background);
+        }
+        var style = new GUIStyle(EditorStyles.boldLabel)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            wordWrap = false,
+            padding = new RectOffset(8, 8, 4, 4)
+        };
+        style.normal.textColor = selected ? Color.white : EditorStyles.label.normal.textColor;
+        if (GUI.Button(rect, label, style))
+        {
+            selectedMode = mode;
+            GUI.FocusControl(null);
+            Repaint();
+        }
+    }
+
+    [Serializable]
+    private sealed class ChildSelectionSettings
+    {
+        public List<string> objectNames = new List<string>();
+    }
+
+    private static string ChildSelectionPath => Path.GetFullPath(
+        Path.Combine(Application.dataPath, "../UserSettings/PhysicsConverterChildSelection.json"));
+
+    private void OnEnable()
+    {
+        titleContent = new GUIContent("Physics Converter");
+        LoadCheckedChildNames();
+        GetCurrentVersion();
+        versionRequestStarted = false;
+    }
+
+    private void LoadCheckedChildNames()
+    {
+        checkedChildNames.Clear();
+        try
+        {
+            if (!File.Exists(ChildSelectionPath))
+                return;
+            var settings = JsonUtility.FromJson<ChildSelectionSettings>(File.ReadAllText(ChildSelectionPath));
+            if (settings?.objectNames != null)
+                foreach (var objectName in settings.objectNames)
+                    if (objectName != null)
+                        checkedChildNames.Add(objectName);
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning($"Physics Converter: チェック状態を読み込めませんでした。{exception.Message}");
+        }
+    }
+
+    private void SaveCheckedChildNames()
+    {
+        try
+        {
+            var savedNames = new HashSet<string>(StringComparer.Ordinal);
+            if (File.Exists(ChildSelectionPath))
+            {
+                var previous = JsonUtility.FromJson<ChildSelectionSettings>(File.ReadAllText(ChildSelectionPath));
+                if (previous?.objectNames != null)
+                    foreach (var objectName in previous.objectNames)
+                        if (objectName != null)
+                            savedNames.Add(objectName);
+            }
+            if (source)
+            {
+                for (int i = 0; i < source.transform.childCount; i++)
+                {
+                    string objectName = source.transform.GetChild(i).name;
+                    if (checkedChildNames.Contains(objectName))
+                        savedNames.Add(objectName);
+                    else
+                        savedNames.Remove(objectName);
+                }
+            }
+            var settings = new ChildSelectionSettings { objectNames = new List<string>(savedNames) };
+            settings.objectNames.Sort(StringComparer.Ordinal);
+            Directory.CreateDirectory(Path.GetDirectoryName(ChildSelectionPath));
+            File.WriteAllText(ChildSelectionPath, JsonUtility.ToJson(settings, true));
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning($"Physics Converter: チェック状態を保存できませんでした。{exception.Message}");
+        }
+    }
+
+    private void DrawChildObjectList()
+    {
+        if (childListSource != source)
+        {
+            childListScroll = Vector2.zero;
+            childListSource = source;
+        }
+        if (!source)
+            return;
+
+        int childCount = source.transform.childCount;
+        using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+        {
+            EditorGUILayout.LabelField("変換時に削除するオブジェクト", EditorStyles.boldLabel);
+            if (childCount == 0)
+            {
+                EditorGUILayout.LabelField("子オブジェクトはありません。", EditorStyles.miniLabel);
+            }
+            else
+            {
+                float rowHeight = EditorGUIUtility.singleLineHeight + 10f;
+                float height = Mathf.Min(240f, childCount * (rowHeight + EditorGUIUtility.standardVerticalSpacing));
+                childListScroll = EditorGUILayout.BeginScrollView(childListScroll, GUILayout.Height(height));
+                for (int i = 0; i < childCount; i++)
+                {
+                    var child = source.transform.GetChild(i).gameObject;
+                    bool selected = checkedChildNames.Contains(child.name);
+                    var rowRect = EditorGUILayout.GetControlRect(false, rowHeight);
+                    var backgroundRect = new Rect(rowRect.x, rowRect.y, rowRect.width,
+                        rowRect.height + EditorGUIUtility.standardVerticalSpacing);
+                    if (Event.current.type == EventType.Repaint)
+                    {
+                        float shade = EditorGUIUtility.isProSkin
+                            ? (i % 2 == 0 ? 0.20f : 0.25f)
+                            : (i % 2 == 0 ? 0.82f : 0.90f);
+                        EditorGUI.DrawRect(backgroundRect, new Color(shade, shade, shade));
+                    }
+                    var toggleRect = new Rect(rowRect.x, rowRect.y + 5f, rowRect.width, EditorGUIUtility.singleLineHeight);
+                    bool next = EditorGUI.ToggleLeft(toggleRect, new GUIContent(child.name), selected);
+                    if (next != selected)
+                    {
+                        if (next)
+                            checkedChildNames.Add(child.name);
+                        else
+                            checkedChildNames.Remove(child.name);
+                    }
+                }
+                EditorGUILayout.EndScrollView();
+            }
+        }
+        EditorGUILayout.Space(10f);
+    }
+
+    private static void DrawVersionButton(string packageName, PackageVersion currentVersion, PackageVersion latestVersion)
+    {
+        bool isOldVersion = currentVersion.Version < latestVersion.Version;
+        string text = isOldVersion
+            ? $"{packageName} Version : {currentVersion.version} => Latest Version : {latestVersion.version}"
+            : $"{packageName} Version : {currentVersion.version}";
+
+        var style = GetVersionButtonStyle();
+        style.normal.textColor = isOldVersion
+            ? new Color(0.95f, 0.25f, 0.25f)
+            : new Color(0.24f, 0.52f, 0.94f);
+        GUILayout.Label(text, style, GUILayout.ExpandWidth(false));
+    }
+
+    private static GUIStyle GetVersionButtonStyle()
+    {
+        if (_versionButtonStyle != null)
+            return _versionButtonStyle;
+
+        _versionButtonStyle = new GUIStyle(EditorStyles.label)
+        {
+            fontSize = 13,
+            padding = new RectOffset(10, 10, 7, 7)
+        };
+
+        return _versionButtonStyle;
+    }
+
+    private void QueueConversion()
+    {
+        SaveCheckedChildNames();
+        LoadCheckedChildNames();
+        var target = source;
+        bool bakeAvatar = bakeModularAvatar;
+        bool handColliders = addHandCollider;
+        bool grabControllers = addGrabController;
+        var namesToDelete = new HashSet<string>(checkedChildNames, StringComparer.Ordinal);
+        converting = true;
+        EditorApplication.delayCall += () =>
+        {
+            if (!this)
+                return;
+            try
+            {
+                ConvertSelected(target, bakeAvatar, namesToDelete, handColliders, grabControllers);
+            }
+            finally
+            {
+                converting = false;
+                Repaint();
+            }
+        };
+    }
+
+    private void ConvertSelected(GameObject target, bool bakeAvatar, HashSet<string> namesToDelete, bool handColliders, bool grabControllers)
+    {
+        result = null;
+        error = null;
+        try
+        {
+            result = PhysBoneConverter.ConvertCopy(target, bakeAvatar
+                ? (Func<GameObject, GameObject>)(copy =>
+                {
+                    for (int i = copy.transform.childCount - 1; i >= 0; i--)
+                    {
+                        var child = copy.transform.GetChild(i).gameObject;
+                        if (namesToDelete.Contains(child.name))
+                            Undo.DestroyObjectImmediate(child);
+                    }
+                    return nadena.dev.ndmf.AvatarProcessor.ManualProcessAvatar(copy);
+                })
+                : null, copy =>
+                {
+                    if (handColliders)
+                        AvatarHandColliderConverter.Add(copy);
+                    if (grabControllers)
+                        AddGrabControllers(copy);
+                    if (bakeAvatar)
+                        RemoveBakedComponents(copy);
+                });
+            exportSource = result.Root;
+            Selection.activeGameObject = result.Root;
+            EditorGUIUtility.PingObject(result.Root);
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+        }
+    }
+
+    private static void AddGrabControllers(GameObject root)
+    {
+        var animator = root.GetComponent<Animator>();
+        if (!animator || !animator.isHuman)
+        {
+            Debug.LogWarning("Physics Converter: Humanoid Animator が見つからないため、ImitatedGrab を追加できません。", root);
+            return;
+        }
+        SetGrabController(animator.GetBoneTransform(HumanBodyBones.LeftHand), animator, false);
+        SetGrabController(animator.GetBoneTransform(HumanBodyBones.RightHand), animator, true);
+    }
+
+    private static void SetGrabController(Transform hand, Animator animator, bool rightHand)
+    {
+        if (!hand)
+            return;
+
+        var knuckles = rightHand
+            ? new[] { HumanBodyBones.RightIndexProximal, HumanBodyBones.RightMiddleProximal,
+                HumanBodyBones.RightRingProximal, HumanBodyBones.RightLittleProximal }
+            : new[] { HumanBodyBones.LeftIndexProximal, HumanBodyBones.LeftMiddleProximal,
+                HumanBodyBones.LeftRingProximal, HumanBodyBones.LeftLittleProximal };
+        var points = new List<Vector3> { hand.position };
+        Vector3 knuckleCenter = Vector3.zero;
+        int count = 0;
+        foreach (var bone in knuckles)
+        {
+            var finger = animator.GetBoneTransform(bone);
+            if (!finger)
+                continue;
+            points.Add(finger.position);
+            knuckleCenter += finger.position;
+            count++;
+        }
+        Vector3 center;
+        float radius;
+        if (count > 0)
+        {
+            center = Vector3.Lerp(hand.position, knuckleCenter / count, 0.5f);
+            radius = 0f;
+            foreach (var point in points)
+                radius = Mathf.Max(radius, Vector3.Distance(center, point));
+        }
+        else
+        {
+            var lowerArm = animator.GetBoneTransform(rightHand ? HumanBodyBones.RightLowerArm : HumanBodyBones.LeftLowerArm);
+            float palmLength = lowerArm ? Vector3.Distance(lowerArm.position, hand.position) * 0.3f : 0f;
+            if (palmLength <= 0.0001f)
+                palmLength = 0.08f * Mathf.Max(Mathf.Abs(animator.transform.lossyScale.x),
+                    Mathf.Abs(animator.transform.lossyScale.y), Mathf.Abs(animator.transform.lossyScale.z));
+            Vector3 direction = lowerArm ? (hand.position - lowerArm.position).normalized : hand.forward;
+            center = hand.position + direction * palmLength * 0.5f;
+            radius = palmLength * 0.5f;
+        }
+
+        ImitatedGrab grab = null;
+        for (int i = 0; i < hand.childCount; i++)
+        {
+            var child = hand.GetChild(i);
+            if (child.name == "ImitatedGrab" && child.TryGetComponent<ImitatedGrab>(out grab))
+                break;
+        }
+        if (!grab)
+        {
+            var grabObject = new GameObject(GameObjectUtility.GetUniqueNameForSibling(hand, "ImitatedGrab"));
+            Undo.RegisterCreatedObjectUndo(grabObject, "Create Avatar Grab Controller");
+            Undo.SetTransformParent(grabObject.transform, hand, "Parent Avatar Grab Controller");
+            grab = Undo.AddComponent<ImitatedGrab>(grabObject);
+        }
+        Undo.RecordObject(grab.transform, "Position Avatar Grab Controller");
+        grab.transform.localPosition = hand.InverseTransformPoint(center);
+        grab.transform.localRotation = Quaternion.identity;
+        grab.transform.localScale = Vector3.one;
+        Undo.RecordObject(grab, "Configure Avatar Grab Controller");
+        grab.animator = animator;
+        grab.checkRightHand = rightHand;
+        grab.checkLeftHand = !rightHand;
+        // ImitatedGrab.grabRadius is measured in world units.
+        grab.grabRadius = radius;
+
+        var oldGrab = hand.GetComponent<ImitatedGrab>();
+        if (oldGrab)
+            Undo.DestroyObjectImmediate(oldGrab);
+    }
+
+    private static void RemoveBakedComponents(GameObject root)
+    {
+        string[] keywords = { "PortableDynamicBone", "VRC", "NDMF", "Pipeline" };
+        var components = root.GetComponentsInChildren<Component>(true);
+        for (int i = components.Length - 1; i >= 0; i--)
+        {
+            var component = components[i];
+            if (!component || component is Transform)
+                continue;
+            string typeName = component.GetType().FullName ?? component.GetType().Name;
+            foreach (string keyword in keywords)
+            {
+                if (typeName.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                Undo.DestroyObjectImmediate(component);
+                break;
+            }
+        }
+    }
+
+    private void OnFocus()
+    {
+        GetCurrentVersion();
+        Repaint();
+    }
+
+    private void OnProjectChange()
+    {
+        GetCurrentVersion();
+        Repaint();
+    }
+
+    private static void GetCurrentVersion()
+    {
+        _currentVersion = null;
+        _currentImitatedPhysicsVersion = null;
+        foreach (var package in UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages())
+        {
+            if (package.name == "neigerium.physicsconverter")
+                _currentVersion = ReadLocalPackageVersion(package);
+            else if (package.name == "neigerium.imitatedphysics")
+                _currentImitatedPhysicsVersion = ReadLocalPackageVersion(package);
+        }
+    }
+
+    private static PackageVersion ReadLocalPackageVersion(UnityEditor.PackageManager.PackageInfo package)
+    {
+        try
+        {
+            string path = Path.Combine(package.resolvedPath, "package.json");
+            if (File.Exists(path))
+            {
+                var local = JsonUtility.FromJson<PackageVersion>(File.ReadAllText(path));
+                if (local != null && !string.IsNullOrEmpty(local.version))
+                    return local;
+            }
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning($"Physics Converter: {package.name} のローカルバージョンを読み込めませんでした。{exception.Message}");
+        }
+        return new PackageVersion { name = package.name, displayName = package.displayName, version = package.version };
+    }
+
+    private static IEnumerator GetLatestVersion()
+    {
+        using (UnityWebRequest webRequest = UnityWebRequest.Get(_versionURL))
+        {
+            webRequest.timeout = 10;
+            yield return webRequest.SendWebRequest();
+            if (webRequest.result == UnityWebRequest.Result.Success)
+            {
+                var versionJson = webRequest.downloadHandler.text;
+                //parse
+
+                _latestVersion = JsonUtility.FromJson<PackageVersion>(versionJson);
+            }
+        }
+        using (UnityWebRequest webRequest = UnityWebRequest.Get(_imitatedPhysicsVersionURL))
+        {
+            webRequest.timeout = 10;
+            yield return webRequest.SendWebRequest();
+            if (webRequest.result == UnityWebRequest.Result.Success)
+            {
+                var versionJson = webRequest.downloadHandler.text;
+                //parse
+
+                _latestImitatedPhysicsVersion = JsonUtility.FromJson<PackageVersion>(versionJson);
+            }
+        }
+
+        foreach (var window in Resources.FindObjectsOfTypeAll<PhysicsConverterWindow>())
+            window.Repaint();
+    }
+
+    // reference to
+    // https://github.com/Unity-Technologies/EndlessRunnerSampleGame/blob/master/Assets/Scripts/CoroutineHandler.cs
+    public class CoroutineHandler : MonoBehaviour
+    {
+        protected static CoroutineHandler m_Instance;
+        public static CoroutineHandler Instance
+        {
+            get
+            {
+                if (m_Instance == null)
+                {
+                    var o = new GameObject("CoroutineHandler")
+                    {
+                        hideFlags = HideFlags.HideAndDontSave
+                    };
+                    m_Instance = o.AddComponent<CoroutineHandler>();
+                }
+                return m_Instance;
+            }
+        }
+
+        public void OnDisable()
+        {
+            if (m_Instance) Destroy(m_Instance.gameObject);
+        }
+
+        public static Coroutine StartStaticCoroutine(IEnumerator coroutine)
+        {
+            return Instance.StartCoroutine(coroutine);
+        }
+    }
+}
