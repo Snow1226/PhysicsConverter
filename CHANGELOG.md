@@ -1,3 +1,6 @@
+## v.1.1.0
+- VMC Mod/Warudo Runtimeのインストール機能の追加
+
 ## v.1.0.0
 - MagicaCloth2から独自Physicsに変更。
 

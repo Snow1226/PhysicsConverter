@@ -19,9 +19,43 @@ public sealed class PhysicsConverterWindow : EditorWindow
     private Vector2 scroll;
     private bool converting;
     private bool exporting;
+    private bool installingVmc;
+    private float vmcInstallProgress;
+    private string vmcInstallStatus;
+    private string vmcInstallError;
+    private System.Threading.CancellationTokenSource vmcInstallCancellation;
+    private bool installingWarudo;
+    private float warudoInstallProgress;
+    private string warudoInstallStatus;
+    private string warudoInstallError;
+    private System.Threading.CancellationTokenSource warudoInstallCancellation;
     private string exportError;
     private string exportMessage;
     [SerializeField] private WindowMode selectedMode;
+    [SerializeField] private MainSection selectedSection;
+    [SerializeField] private InstallTarget selectedInstallTarget;
+    [SerializeField] private string vmcInstallPath = string.Empty;
+    [SerializeField] private bool installVmcReplaceAvatar;
+    [SerializeField] private bool installVmcSpout;
+    private string vmcReplaceAvatarVersion;
+    private string vmcSpoutVersion;
+    private string vmcReplaceAvatarVersionError;
+    private string vmcSpoutVersionError;
+    private UnityWebRequest vmcReplaceAvatarReleaseRequest;
+    private UnityWebRequest vmcSpoutReleaseRequest;
+    [SerializeField] private string warudoInstallPath = string.Empty;
+
+    private enum InstallTarget
+    {
+        VMC,
+        Warudo
+    }
+
+    private enum MainSection
+    {
+        ConvertAndExport,
+        ModRuntimeInstall
+    }
 
     private enum WindowMode
     {
@@ -54,9 +88,296 @@ public sealed class PhysicsConverterWindow : EditorWindow
 
     private void OnGUI()
     {
+        DrawMainSectionSelector();
+        EditorGUILayout.Space(5f);
         scroll = EditorGUILayout.BeginScrollView(scroll);
+        if (selectedSection == MainSection.ConvertAndExport)
+            DrawConvertAndExport();
+        else
+            DrawModRuntimeInstall();
+        EditorGUILayout.EndScrollView();
+    }
 
-        // The title spans both version rows.
+    private void DrawMainSectionSelector()
+    {
+        using (new GUILayout.HorizontalScope(EditorStyles.helpBox))
+        {
+            DrawMainSectionButton("Convert＆Export", MainSection.ConvertAndExport);
+            DrawMainSectionButton("Mod/Runtime Install", MainSection.ModRuntimeInstall);
+        }
+    }
+
+    private void DrawMainSectionButton(string label, MainSection section)
+    {
+        var rect = GUILayoutUtility.GetRect(GUIContent.none, GUIStyle.none,
+            GUILayout.Height(EditorGUIUtility.singleLineHeight + 8f), GUILayout.ExpandWidth(true));
+        bool selected = selectedSection == section;
+        if (Event.current.type == EventType.Repaint)
+        {
+            var background = selected
+                ? new Color(0.24f, 0.52f, 0.94f)
+                : EditorGUIUtility.isProSkin ? new Color(0.18f, 0.18f, 0.18f) : new Color(0.78f, 0.78f, 0.78f);
+            EditorGUI.DrawRect(rect, background);
+        }
+        var style = new GUIStyle(EditorStyles.boldLabel)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            wordWrap = false,
+            padding = new RectOffset(8, 8, 4, 4)
+        };
+        style.normal.textColor = selected ? Color.white : EditorStyles.label.normal.textColor;
+        if (GUI.Button(rect, label, style) && selectedSection != section)
+        {
+            selectedSection = section;
+            scroll = Vector2.zero;
+            GUI.FocusControl(null);
+            Repaint();
+        }
+    }
+
+    private void DrawModRuntimeInstall()
+    {
+        EditorGUILayout.LabelField("Mod/Runtime Install", new GUIStyle(EditorStyles.boldLabel)
+        {
+            fontSize = 20
+        }, GUILayout.Height(28f));
+        EditorGUILayout.Space(5f);
+        using (new GUILayout.HorizontalScope(EditorStyles.helpBox))
+        {
+            DrawInstallTargetButton("for VMC", InstallTarget.VMC);
+            DrawInstallTargetButton("for Warudo", InstallTarget.Warudo);
+        }
+        EditorGUILayout.Space(10f);
+        if (selectedInstallTarget == InstallTarget.VMC)
+        {
+            vmcInstallPath = DrawInstallPath("VMC Install Path", vmcInstallPath);
+
+        }
+        else
+        {
+            warudoInstallPath = DrawInstallPath("Warudo Install Path", warudoInstallPath);
+            using (new EditorGUI.DisabledScope(installingWarudo))
+            {
+                if (GUILayout.Button("自動検出 / Auto Detect", GUILayout.Height(24f)))
+                {
+                    if (SteamWarudoLocator.TryFind(out string detected, out string detectionError))
+                    {
+                        warudoInstallPath = detected;
+                        warudoInstallError = null;
+                        warudoInstallStatus = "Steam版Warudoを検出しました。\n" + detected;
+                        GUI.FocusControl(null);
+                    }
+                    else
+                    {
+                        warudoInstallStatus = null;
+                        warudoInstallError = detectionError;
+                    }
+                }
+            }
+        }
+        EditorGUILayout.Space(5f);
+        EditorGUILayout.HelpBox("GitHubから該当ファイルをダウンロードし、インストールします。\nDownloads the required files from GitHub and installs them.", MessageType.Info);
+        if (selectedInstallTarget == InstallTarget.VMC)
+        {
+            EditorGUILayout.Space(10f);
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                installVmcReplaceAvatar = EditorGUILayout.ToggleLeft(new GUIContent(ReleaseCaption("VMC ReplaceAvatar", vmcReplaceAvatarVersion, vmcReplaceAvatarVersionError), vmcReplaceAvatarVersionError), installVmcReplaceAvatar);
+                installVmcSpout = EditorGUILayout.ToggleLeft(new GUIContent(ReleaseCaption("VMC Spout", vmcSpoutVersion, vmcSpoutVersionError), vmcSpoutVersionError), installVmcSpout);
+            }
+            EditorGUILayout.Space(10f);
+            using (new EditorGUI.DisabledScope(installingVmc || EditorApplication.isPlayingOrWillChangePlaymode ||
+                (!installVmcReplaceAvatar && !installVmcSpout) || string.IsNullOrWhiteSpace(vmcInstallPath)))
+            {
+                if (GUILayout.Button("Install", GUILayout.Height(26f)))
+                    InstallVmcMods();
+            }
+            if (installingVmc)
+            {
+                var rect = EditorGUILayout.GetControlRect(false, EditorGUIUtility.singleLineHeight);
+                EditorGUI.ProgressBar(rect, vmcInstallProgress, vmcInstallStatus ?? "Installing...");
+            }
+            else if (!string.IsNullOrEmpty(vmcInstallStatus))
+                EditorGUILayout.HelpBox(vmcInstallStatus, MessageType.Info);
+            if (!string.IsNullOrEmpty(vmcInstallError))
+                EditorGUILayout.HelpBox(vmcInstallError, MessageType.Error);
+        }
+        else
+        {
+            EditorGUILayout.Space(10f);
+            using (new EditorGUI.DisabledScope(installingWarudo || EditorApplication.isPlayingOrWillChangePlaymode ||
+                string.IsNullOrWhiteSpace(warudoInstallPath)))
+            {
+                if (GUILayout.Button("Install", GUILayout.Height(26f)))
+                    InstallWarudoRuntime();
+            }
+            if (installingWarudo)
+            {
+                var rect = EditorGUILayout.GetControlRect(false, EditorGUIUtility.singleLineHeight);
+                EditorGUI.ProgressBar(rect, warudoInstallProgress, warudoInstallStatus ?? "Installing...");
+            }
+            else if (!string.IsNullOrEmpty(warudoInstallStatus))
+                EditorGUILayout.HelpBox(warudoInstallStatus, MessageType.Info);
+            if (!string.IsNullOrEmpty(warudoInstallError))
+                EditorGUILayout.HelpBox(warudoInstallError, MessageType.Error);
+        }
+    }
+
+    private async void InstallVmcMods()
+    {
+        if (installingVmc) return;
+        installingVmc = true;
+        vmcInstallError = null;
+        vmcInstallStatus = null;
+        vmcInstallProgress = 0f;
+        var cancellation = new System.Threading.CancellationTokenSource();
+        vmcInstallCancellation = cancellation;
+        try
+        {
+            string message = await VmcModInstaller.InstallAsync(vmcInstallPath, installVmcReplaceAvatar, installVmcSpout,
+                (status, progress) =>
+                {
+                    if (!this) return;
+                    vmcInstallStatus = status;
+                    vmcInstallProgress = progress;
+                    Repaint();
+                }, cancellation.Token);
+            if (this)
+            {
+                vmcInstallStatus = "インストール完了 / Installation complete\n" + message;
+                StartReleaseVersionRequests();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (this) vmcInstallStatus = "インストールを中止しました。";
+        }
+        catch (Exception exception)
+        {
+            if (this)
+            {
+                vmcInstallStatus = null;
+                vmcInstallError = exception.Message;
+            }
+            Debug.LogException(exception);
+        }
+        finally
+        {
+            cancellation.Dispose();
+            if (ReferenceEquals(vmcInstallCancellation, cancellation)) vmcInstallCancellation = null;
+            installingVmc = false;
+            if (this) Repaint();
+        }
+    }
+
+    private async void InstallWarudoRuntime()
+    {
+        if (installingWarudo) return;
+        installingWarudo = true;
+        warudoInstallError = null;
+        warudoInstallStatus = null;
+        warudoInstallProgress = 0f;
+        var cancellation = new System.Threading.CancellationTokenSource();
+        warudoInstallCancellation = cancellation;
+        try
+        {
+            string message = await VmcModInstaller.InstallWarudoAsync(warudoInstallPath,
+                (status, progress) =>
+                {
+                    if (!this) return;
+                    warudoInstallStatus = status;
+                    warudoInstallProgress = progress;
+                    Repaint();
+                }, cancellation.Token);
+            if (this)
+                warudoInstallStatus = "インストール完了 / Installation complete\n" + message;
+        }
+        catch (OperationCanceledException)
+        {
+            if (this) warudoInstallStatus = "インストールを中止しました。";
+        }
+        catch (Exception exception)
+        {
+            if (this)
+            {
+                warudoInstallStatus = null;
+                warudoInstallError = exception.Message;
+            }
+            Debug.LogException(exception);
+        }
+        finally
+        {
+            cancellation.Dispose();
+            if (ReferenceEquals(warudoInstallCancellation, cancellation)) warudoInstallCancellation = null;
+            installingWarudo = false;
+            if (this) Repaint();
+        }
+    }
+
+    private static string DrawInstallPath(string label, string path)
+    {
+        EditorGUILayout.LabelField(label);
+        using (new GUILayout.HorizontalScope())
+        {
+            path = EditorGUILayout.TextField(path);
+            if (GUILayout.Button("参照…", GUILayout.Width(64f)))
+            {
+                string selected = EditorUtility.OpenFolderPanel(label + "を選択", Directory.Exists(path) ? path : string.Empty, string.Empty);
+                if (!string.IsNullOrEmpty(selected))
+                {
+                    path = selected;
+                    GUI.FocusControl(null);
+                }
+            }
+        }
+        return path;
+    }
+
+    private void DrawInstallTargetButton(string label, InstallTarget target)
+    {
+        var rect = GUILayoutUtility.GetRect(GUIContent.none, GUIStyle.none,
+            GUILayout.Height(EditorGUIUtility.singleLineHeight + 8f), GUILayout.ExpandWidth(true));
+        bool selected = selectedInstallTarget == target;
+        if (Event.current.type == EventType.Repaint)
+        {
+            var background = selected
+                ? new Color(0.24f, 0.52f, 0.94f)
+                : EditorGUIUtility.isProSkin ? new Color(0.18f, 0.18f, 0.18f) : new Color(0.78f, 0.78f, 0.78f);
+            EditorGUI.DrawRect(rect, background);
+        }
+        var style = new GUIStyle(EditorStyles.boldLabel)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            wordWrap = false,
+            padding = new RectOffset(8, 8, 4, 4)
+        };
+        style.normal.textColor = selected ? Color.white : EditorStyles.label.normal.textColor;
+        if (GUI.Button(rect, label, style))
+        {
+            selectedInstallTarget = target;
+            GUI.FocusControl(null);
+            Repaint();
+        }
+    }
+
+    private void DrawConvertAndExport()
+    {
+
+        float versionBoxWidth = 0f;
+        int versionBoxCount = 0;
+        if (_currentVersion != null)
+        {
+            versionBoxWidth = GetVersionButtonStyle().CalcSize(new GUIContent("PhysicsConverter\n" +
+                GetVersionText(_currentVersion, _latestVersion ?? _currentVersion))).x;
+            versionBoxCount++;
+        }
+        if (_currentImitatedPhysicsVersion != null)
+        {
+            versionBoxWidth = Mathf.Max(versionBoxWidth, GetVersionButtonStyle().CalcSize(new GUIContent("ImitatedPhysics\n" +
+                GetVersionText(_currentImitatedPhysicsVersion, _latestImitatedPhysicsVersion ?? _currentImitatedPhysicsVersion))).x);
+            versionBoxCount++;
+        }
+        bool stackVersionBoxes = versionBoxWidth * versionBoxCount + 225f > position.width;
         using (new GUILayout.HorizontalScope())
         {
             var titleStyle = new GUIStyle(EditorStyles.boldLabel)
@@ -65,16 +386,22 @@ public sealed class PhysicsConverterWindow : EditorWindow
                 alignment = TextAnchor.MiddleLeft,
                 padding = new RectOffset(4, 10, 0, 0)
             };
-            GUILayout.Label("Physics\nConverter", titleStyle,
-                GUILayout.Width(120f), GUILayout.Height(64f));
-            using (new GUILayout.VerticalScope())
-            {
-                if (_currentVersion != null)
-                    DrawVersionButton("PhysicsConverter", _currentVersion, _latestVersion ?? _currentVersion);
-                if (_currentImitatedPhysicsVersion != null)
-                    DrawVersionButton("ImitatedPhysics", _currentImitatedPhysicsVersion,
-                        _latestImitatedPhysicsVersion ?? _currentImitatedPhysicsVersion);
-            }
+            GUILayout.Label("Physics Converter", titleStyle,
+                GUILayout.Width(195f), GUILayout.Height(stackVersionBoxes ? Mathf.Max(64f, versionBoxCount * 52f) : 64f));
+            GUILayout.FlexibleSpace();
+            if (stackVersionBoxes)
+                GUILayout.BeginVertical(GUILayout.Width(versionBoxWidth));
+            else
+                GUILayout.BeginHorizontal(GUILayout.ExpandWidth(false));
+            if (_currentVersion != null)
+                DrawVersionButton("PhysicsConverter", _currentVersion, _latestVersion ?? _currentVersion, versionBoxWidth);
+            if (_currentImitatedPhysicsVersion != null)
+                DrawVersionButton("ImitatedPhysics", _currentImitatedPhysicsVersion,
+                    _latestImitatedPhysicsVersion ?? _currentImitatedPhysicsVersion, versionBoxWidth);
+            if (stackVersionBoxes)
+                GUILayout.EndVertical();
+            else
+                GUILayout.EndHorizontal();
         }
         if (!versionRequestStarted)
         {
@@ -148,7 +475,6 @@ public sealed class PhysicsConverterWindow : EditorWindow
                 EditorGUILayout.HelpBox(exportMessage, MessageType.Info);
         }
 
-        EditorGUILayout.EndScrollView();
     }
 
     private void SaveAvatar(GameObject avatar)
@@ -224,6 +550,36 @@ public sealed class PhysicsConverterWindow : EditorWindow
     private sealed class ChildSelectionSettings
     {
         public List<string> objectNames = new List<string>();
+        public ConvertOptions convertOptions;
+    }
+
+    [Serializable]
+    private sealed class ConvertOptions
+    {
+        public bool bakeModularAvatar = true;
+        public bool addHandCollider = true;
+        public bool addGrabController = true;
+    }
+
+    private void LoadConvertOptions()
+    {
+        try
+        {
+            var options = new ConvertOptions();
+            if (File.Exists(ChildSelectionPath))
+            {
+                var settings = JsonUtility.FromJson<ChildSelectionSettings>(File.ReadAllText(ChildSelectionPath));
+                if (settings?.convertOptions != null)
+                    options = settings.convertOptions;
+            }
+            bakeModularAvatar = options.bakeModularAvatar;
+            addHandCollider = options.addHandCollider;
+            addGrabController = options.addGrabController;
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning($"Physics Converter: Convert Option を読み込めませんでした。{exception.Message}");
+        }
     }
 
     private static string ChildSelectionPath => Path.GetFullPath(
@@ -233,8 +589,104 @@ public sealed class PhysicsConverterWindow : EditorWindow
     {
         titleContent = new GUIContent("Physics Converter");
         LoadCheckedChildNames();
+        LoadConvertOptions();
         GetCurrentVersion();
         versionRequestStarted = false;
+        StartReleaseVersionRequests();
+    }
+
+    [Serializable]
+    private sealed class GitHubRelease
+    {
+        public string tag_name;
+    }
+
+    private static string ReleaseCaption(string name, string version, string error)
+    {
+        if (!string.IsNullOrEmpty(version))
+            return name + " " + version;
+        return name + (string.IsNullOrEmpty(error) ? " (取得中…)" : " (取得失敗)");
+    }
+
+    private void StartReleaseVersionRequests()
+    {
+        StopReleaseVersionRequests();
+        vmcReplaceAvatarVersionError = null;
+        vmcSpoutVersionError = null;
+        vmcReplaceAvatarReleaseRequest = CreateReleaseRequest("VMCReplaceAvatar");
+        vmcSpoutReleaseRequest = CreateReleaseRequest("VMCSpout");
+        EditorApplication.update += UpdateReleaseVersions;
+    }
+
+    private static UnityWebRequest CreateReleaseRequest(string repository)
+    {
+        var request = UnityWebRequest.Get("https://api.github.com/repos/Snow1226/" + repository + "/releases/latest");
+        request.SetRequestHeader("Accept", "application/vnd.github+json");
+        request.SetRequestHeader("User-Agent", "PhysicsConverter-UnityEditor");
+        request.timeout = 15;
+        request.SendWebRequest();
+        return request;
+    }
+
+    private void UpdateReleaseVersions()
+    {
+        bool changed = CompleteReleaseRequest(ref vmcReplaceAvatarReleaseRequest,
+            ref vmcReplaceAvatarVersion, ref vmcReplaceAvatarVersionError);
+        changed |= CompleteReleaseRequest(ref vmcSpoutReleaseRequest,
+            ref vmcSpoutVersion, ref vmcSpoutVersionError);
+        if (vmcReplaceAvatarReleaseRequest == null && vmcSpoutReleaseRequest == null)
+            EditorApplication.update -= UpdateReleaseVersions;
+        if (changed)
+            Repaint();
+    }
+
+    private static bool CompleteReleaseRequest(ref UnityWebRequest request, ref string version, ref string error)
+    {
+        if (request == null || !request.isDone)
+            return false;
+        try
+        {
+            if (request.result != UnityWebRequest.Result.Success)
+                throw new InvalidOperationException("GitHub release: " + request.error);
+            var release = JsonUtility.FromJson<GitHubRelease>(request.downloadHandler.text);
+            var match = System.Text.RegularExpressions.Regex.Match(release?.tag_name ?? string.Empty, @"\d+\.\d+\.\d+");
+            if (!match.Success)
+                throw new FormatException("GitHubのリリースタグからバージョンを取得できませんでした。");
+            version = "v" + match.Value;
+            error = null;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+        }
+        finally
+        {
+            request.Dispose();
+            request = null;
+        }
+        return true;
+    }
+
+    private void OnDisable()
+    {
+        vmcInstallCancellation?.Cancel();
+        warudoInstallCancellation?.Cancel();
+        StopReleaseVersionRequests();
+    }
+
+    private void StopReleaseVersionRequests()
+    {
+        EditorApplication.update -= UpdateReleaseVersions;
+        if (vmcReplaceAvatarReleaseRequest != null)
+        {
+            vmcReplaceAvatarReleaseRequest.Dispose();
+            vmcReplaceAvatarReleaseRequest = null;
+        }
+        if (vmcSpoutReleaseRequest != null)
+        {
+            vmcSpoutReleaseRequest.Dispose();
+            vmcSpoutReleaseRequest = null;
+        }
     }
 
     private void LoadCheckedChildNames()
@@ -280,7 +732,16 @@ public sealed class PhysicsConverterWindow : EditorWindow
                         savedNames.Remove(objectName);
                 }
             }
-            var settings = new ChildSelectionSettings { objectNames = new List<string>(savedNames) };
+            var settings = new ChildSelectionSettings
+            {
+                objectNames = new List<string>(savedNames),
+                convertOptions = new ConvertOptions
+                {
+                    bakeModularAvatar = bakeModularAvatar,
+                    addHandCollider = addHandCollider,
+                    addGrabController = addGrabController
+                }
+            };
             settings.objectNames.Sort(StringComparer.Ordinal);
             Directory.CreateDirectory(Path.GetDirectoryName(ChildSelectionPath));
             File.WriteAllText(ChildSelectionPath, JsonUtility.ToJson(settings, true));
@@ -344,18 +805,23 @@ public sealed class PhysicsConverterWindow : EditorWindow
         EditorGUILayout.Space(10f);
     }
 
-    private static void DrawVersionButton(string packageName, PackageVersion currentVersion, PackageVersion latestVersion)
+    private static string GetVersionText(PackageVersion currentVersion, PackageVersion latestVersion)
     {
-        bool isOldVersion = currentVersion.Version < latestVersion.Version;
-        string text = isOldVersion
-            ? $"{packageName} Version : {currentVersion.version} => Latest Version : {latestVersion.version}"
-            : $"{packageName} Version : {currentVersion.version}";
+        string current = "v" + currentVersion.version.TrimStart('v', 'V');
+        return currentVersion.Version < latestVersion.Version
+            ? current + " -> v" + latestVersion.version.TrimStart('v', 'V')
+            : current;
+    }
 
+    private static void DrawVersionButton(string packageName, PackageVersion currentVersion,
+        PackageVersion latestVersion, float width)
+    {
         var style = GetVersionButtonStyle();
-        style.normal.textColor = isOldVersion
+        style.normal.textColor = currentVersion.Version < latestVersion.Version
             ? new Color(0.95f, 0.25f, 0.25f)
             : new Color(0.24f, 0.52f, 0.94f);
-        GUILayout.Label(text, style, GUILayout.ExpandWidth(false));
+        GUILayout.Box(packageName + "\n" + GetVersionText(currentVersion, latestVersion),
+            style, GUILayout.Width(width), GUILayout.Height(48f));
     }
 
     private static GUIStyle GetVersionButtonStyle()
@@ -363,10 +829,12 @@ public sealed class PhysicsConverterWindow : EditorWindow
         if (_versionButtonStyle != null)
             return _versionButtonStyle;
 
-        _versionButtonStyle = new GUIStyle(EditorStyles.label)
+        _versionButtonStyle = new GUIStyle(EditorStyles.helpBox)
         {
             fontSize = 13,
-            padding = new RectOffset(10, 10, 7, 7)
+            alignment = TextAnchor.MiddleCenter,
+            wordWrap = false,
+            padding = new RectOffset(10, 10, 6, 6)
         };
 
         return _versionButtonStyle;
