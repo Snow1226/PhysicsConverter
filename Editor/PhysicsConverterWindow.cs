@@ -182,6 +182,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
             EditorGUILayout.Space(10f);
             using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
+                EditorGUILayout.HelpBox("VirtualMotionCapture v.0.61r1以降が必要です。\nVirtualMotionCapture v.0.61r1 or later is required.", MessageType.Info);
                 installVmcReplaceAvatar = EditorGUILayout.ToggleLeft(new GUIContent(ReleaseCaption("VMC ReplaceAvatar", vmcReplaceAvatarVersion, vmcReplaceAvatarVersionError), vmcReplaceAvatarVersionError), installVmcReplaceAvatar);
                 installVmcSpout = EditorGUILayout.ToggleLeft(new GUIContent(ReleaseCaption("VMC Spout", vmcSpoutVersion, vmcSpoutVersionError), vmcSpoutVersionError), installVmcSpout);
             }
@@ -234,6 +235,12 @@ public sealed class PhysicsConverterWindow : EditorWindow
         vmcInstallCancellation = cancellation;
         try
         {
+            if (string.IsNullOrWhiteSpace(vmcInstallPath) || !Directory.Exists(Path.Combine(vmcInstallPath, "Plugins")))
+            {
+                vmcInstallError = "VirtualMotionCapture v.0.61r1以降が必要です。\nVMC Install Path直下にPluginsフォルダーがありません。\n\nVirtualMotionCapture v.0.61r1 or later is required.\nThe Plugins folder was not found directly inside VMC Install Path.";
+                EditorUtility.DisplayDialog("VMC Version Required", vmcInstallError, "OK");
+                return;
+            }
             string message = await VmcModInstaller.InstallAsync(vmcInstallPath, installVmcReplaceAvatar, installVmcSpout,
                 (status, progress) =>
                 {

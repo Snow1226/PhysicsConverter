@@ -47,7 +47,7 @@ public static class PhysBoneConverter
                 SceneManager.MoveGameObjectToScene(copy, source.scene);
             Undo.RecordObject(copy, operation);
             Undo.RecordObject(copy.transform, operation);
-            copy.name = source.name;
+            copy.name = source.name + " (Convert)";
             copy.transform.SetSiblingIndex(source.transform.GetSiblingIndex() + 1);
             copy.SetActive(true);
             copy.transform.localPosition = Vector3.zero;

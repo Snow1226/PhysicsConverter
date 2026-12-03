@@ -89,6 +89,8 @@ internal static class VmcModInstaller
                     string relative = Path.GetRelativePath(staging, files[i]);
                     string destination = SafePath(destinationRoot, relative);
                     RejectLinkedPath(destinationRoot, destination);
+                    if (Directory.Exists(destination))
+                        throw new IOException("配置先に同名のフォルダーがあります: " + destination);
                     string parent = Path.GetDirectoryName(destination);
                     var missing = new Stack<string>();
                     for (string directory = parent; !Directory.Exists(directory); directory = Path.GetDirectoryName(directory))
@@ -133,12 +135,50 @@ internal static class VmcModInstaller
                     }
                     catch (Exception exception) { rollbackErrors.Add(exception); }
                 }
-                if (rollbackErrors.Count > 0)
+                if (ElevatedInstallHelper.IsAccessDenied(installError))
                 {
-                    preserveBackup = true;
-                    throw new IOException("インストール失敗。一部のファイルを戻せませんでした。バックアップ: " + backups, installError);
+                    preserveBackup = rollbackErrors.Count > 0;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!ElevatedInstallHelper.Confirm(destinationRoot))
+                    {
+                        if (preserveBackup)
+                            throw new IOException("インストールを中止しました。一部の復元に失敗しています。バックアップ: " + backups, installError);
+                        throw new OperationCanceledException("管理者権限での再試行をキャンセルしました。");
+                    }
+                    var recovery = new List<ElevatedInstallHelper.RecoveryFile>();
+                    foreach (var file in journal)
+                        recovery.Add(new ElevatedInstallHelper.RecoveryFile
+                        {
+                            relative = Path.GetRelativePath(destinationRoot, file.Destination),
+                            backup = file.Existed ? Path.GetRelativePath(work, file.Backup) : null,
+                            sha256 = file.Existed ? ElevatedInstallHelper.HashFile(file.Backup) : null,
+                            existed = file.Existed
+                        });
+                    progress?.Invoke("管理者権限でファイルを配置しています…", 0.8f);
+                    try
+                    {
+                        await ElevatedInstallHelper.InstallAsync(staging, destinationRoot, work, recovery.ToArray(), cancellationToken);
+                        preserveBackup = false;
+                    }
+                    catch (ElevatedInstallHelper.PlacementException exception)
+                    {
+                        preserveBackup = exception.PreserveBackup;
+                        throw;
+                    }
+                    catch (OperationCanceledException) when (preserveBackup)
+                    {
+                        throw new IOException("管理者権限での再試行を中止しました。復元用バックアップ: " + backups, installError);
+                    }
                 }
-                throw;
+                else
+                {
+                    if (rollbackErrors.Count > 0)
+                    {
+                        preserveBackup = true;
+                        throw new IOException("インストール失敗。一部のファイルを戻せませんでした。バックアップ: " + backups, installError);
+                    }
+                    throw;
+                }
             }
             progress?.Invoke("インストール完了", 1f);
             return string.Join("\n", installed) + "\nインストール先: " + destinationRoot;
