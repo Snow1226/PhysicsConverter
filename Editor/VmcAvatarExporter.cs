@@ -1,10 +1,50 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEngine;
 
 internal static class VmcAvatarExporter
 {
+    // A prefab loses references to in-memory materials. Persist only export copies.
+    private static void SaveTemporaryMaterials(GameObject instance, string assetFolder)
+    {
+        var saved = new Dictionary<Material, Material>();
+        foreach (var renderer in instance.GetComponentsInChildren<Renderer>(true))
+        {
+            var materials = renderer.sharedMaterials;
+            bool changed = false;
+            for (int i = 0; i < materials.Length; i++)
+            {
+                var source = materials[i];
+                if (!source || EditorUtility.IsPersistent(source))
+                    continue;
+
+                if (!saved.TryGetValue(source, out var asset))
+                {
+                    asset = new Material(source) { name = source.name };
+                    string fileName = source.name;
+                    foreach (char invalid in Path.GetInvalidFileNameChars())
+                        fileName = fileName.Replace(invalid, '_');
+                    if (string.IsNullOrWhiteSpace(fileName) || fileName.StartsWith(".") || fileName.Length > 100)
+                        fileName = $"Material_{saved.Count}";
+                    string path = AssetDatabase.GenerateUniqueAssetPath($"{assetFolder}/{fileName}.mat");
+                    AssetDatabase.CreateAsset(asset, path);
+                    if (!AssetDatabase.Contains(asset))
+                    {
+                        UnityEngine.Object.DestroyImmediate(asset);
+                        throw new IOException($"マテリアルを保存できませんでした: {source.name}");
+                    }
+                    saved.Add(source, asset);
+                }
+                materials[i] = asset;
+                changed = true;
+            }
+            if (changed)
+                renderer.sharedMaterials = materials;
+        }
+    }
+
     public static void Save(GameObject avatar, string destination)
     {
         if (!avatar)
@@ -32,6 +72,7 @@ internal static class VmcAvatarExporter
             string folderGuid = AssetDatabase.CreateFolder("Assets", "__PhysicsConverterExport_" + id);
             if (string.IsNullOrEmpty(folderGuid))
                 throw new IOException("一時Prefab用フォルダーを作成できませんでした。");
+            SaveTemporaryMaterials(instance, assetFolder);
             string prefabName = avatar.name;
             foreach (char invalid in Path.GetInvalidFileNameChars())
                 prefabName = prefabName.Replace(invalid, '_');

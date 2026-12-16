@@ -14,6 +14,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
     [SerializeField] private bool bakeModularAvatar = true;
     [SerializeField] private bool addHandCollider = true;
     [SerializeField] private bool addGrabController = true;
+    [SerializeField] private bool replaceParticleShader = true;
     private PhysBoneConverter.Result result;
     private string error;
     private Vector2 scroll;
@@ -435,6 +436,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
             bakeModularAvatar = EditorGUILayout.ToggleLeft("Modular Avatar BakeAvatar", bakeModularAvatar);
             addHandCollider = EditorGUILayout.ToggleLeft("Add HandCollider", addHandCollider);
             addGrabController = EditorGUILayout.ToggleLeft("Add GrabController", addGrabController);
+            replaceParticleShader = EditorGUILayout.ToggleLeft("ReplaceParticleShader", replaceParticleShader);
             EditorGUILayout.Space(10f);
 
             bool playing = EditorApplication.isPlayingOrWillChangePlaymode;
@@ -566,6 +568,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
         public bool bakeModularAvatar = true;
         public bool addHandCollider = true;
         public bool addGrabController = true;
+        public bool replaceParticleShader = true;
     }
 
     private void LoadConvertOptions()
@@ -575,13 +578,15 @@ public sealed class PhysicsConverterWindow : EditorWindow
             var options = new ConvertOptions();
             if (File.Exists(ChildSelectionPath))
             {
-                var settings = JsonUtility.FromJson<ChildSelectionSettings>(File.ReadAllText(ChildSelectionPath));
-                if (settings?.convertOptions != null)
+                var settings = new ChildSelectionSettings { convertOptions = options };
+                JsonUtility.FromJsonOverwrite(File.ReadAllText(ChildSelectionPath), settings);
+                if (settings.convertOptions != null)
                     options = settings.convertOptions;
             }
             bakeModularAvatar = options.bakeModularAvatar;
             addHandCollider = options.addHandCollider;
             addGrabController = options.addGrabController;
+            replaceParticleShader = options.replaceParticleShader;
         }
         catch (Exception exception)
         {
@@ -746,7 +751,8 @@ public sealed class PhysicsConverterWindow : EditorWindow
                 {
                     bakeModularAvatar = bakeModularAvatar,
                     addHandCollider = addHandCollider,
-                    addGrabController = addGrabController
+                    addGrabController = addGrabController,
+                    replaceParticleShader = replaceParticleShader
                 }
             };
             settings.objectNames.Sort(StringComparer.Ordinal);
@@ -855,6 +861,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
         bool bakeAvatar = bakeModularAvatar;
         bool handColliders = addHandCollider;
         bool grabControllers = addGrabController;
+        bool replaceShader = replaceParticleShader;
         var namesToDelete = new HashSet<string>(checkedChildNames, StringComparer.Ordinal);
         converting = true;
         EditorApplication.delayCall += () =>
@@ -863,7 +870,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
                 return;
             try
             {
-                ConvertSelected(target, bakeAvatar, namesToDelete, handColliders, grabControllers);
+                ConvertSelected(target, bakeAvatar, namesToDelete, handColliders, grabControllers, replaceShader);
             }
             finally
             {
@@ -873,7 +880,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
         };
     }
 
-    private void ConvertSelected(GameObject target, bool bakeAvatar, HashSet<string> namesToDelete, bool handColliders, bool grabControllers)
+    private void ConvertSelected(GameObject target, bool bakeAvatar, HashSet<string> namesToDelete, bool handColliders, bool grabControllers, bool replaceShader)
     {
         result = null;
         error = null;
@@ -898,6 +905,8 @@ public sealed class PhysicsConverterWindow : EditorWindow
                         AddGrabControllers(copy);
                     if (bakeAvatar)
                         RemoveBakedComponents(copy);
+                    if (replaceShader)
+                        ReplaceParticleShaders(copy);
                 });
             exportSource = result.Root;
             Selection.activeGameObject = result.Root;
@@ -906,6 +915,79 @@ public sealed class PhysicsConverterWindow : EditorWindow
         catch (Exception exception)
         {
             error = exception.Message;
+        }
+    }
+
+    private static void ReplaceParticleShaders(GameObject root)
+    {
+        var replacements = new Dictionary<Material, Material>();
+        foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
+        {
+            var materials = renderer.sharedMaterials;
+            bool changed = false;
+            for (int i = 0; i < materials.Length; i++)
+            {
+                var original = materials[i];
+                if (!original || !original.shader)
+                    continue;
+                string shaderName;
+                switch (original.shader.name)
+                {
+                    case "Legacy Shaders/Particles/Additive":
+                    case "Legacy/Particles/Additrive":
+                        shaderName = "Legacy/Particles/AdditriveAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/~Additive-Multiply":
+                        shaderName = "Legacy/Particles/AdditiveMultiplyAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Additive (Soft)":
+                        shaderName = "Legacy/Particles/AdditiveSoftAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Alpha Blended":
+                        shaderName = "Legacy/Particles/AlphaBlendedAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Anim Alpha Blended":
+                        shaderName = "Legacy/Particles/AnimAlphaBlendedAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Blend":
+                        shaderName = "Legacy/Particles/BlendAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Multiply (Double)":
+                        shaderName = "Legacy/Particles/MultiplyDoubleAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Alpha Blended Premultiply":
+                        shaderName = "Legacy/Particles/AlphaBlendedPremultiplyAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/VertexLit Blended":
+                        shaderName = "Legacy/Particles/VertexLitBlendedAlternative";
+                        break;
+                    case "Particles/Standard Unlit":
+                        shaderName = "Particles/Standard UnlitAlternative";
+                        break;
+                    default:
+                        continue;
+                }
+
+                if (!replacements.TryGetValue(original, out var replacement))
+                {
+                    var alternative = Shader.Find(shaderName);
+                    if (!alternative)
+                        throw new InvalidOperationException($"Shader not found: {shaderName}");
+
+                    // Both shaders use the same properties. Preserve shared references within the copy.
+                    replacement = new Material(original) { shader = alternative, name = original.name };
+                    replacement.CopyPropertiesFromMaterial(original);
+                    Undo.RegisterCreatedObjectUndo(replacement, "Replace Particle Shader");
+                    replacements.Add(original, replacement);
+                }
+                materials[i] = replacement;
+                changed = true;
+            }
+            if (!changed)
+                continue;
+            Undo.RecordObject(renderer, "Replace Particle Shader");
+            renderer.sharedMaterials = materials;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
         }
     }
 
