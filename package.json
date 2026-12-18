@@ -3,7 +3,7 @@
   "displayName": "PhysicsConverter",
   "version": "1.1.3",
   "unity": "2022.3",
-  "description": "Convert VRC Physbone to MagicaCloth2 and Avatar export for VMCMod",
+  "description": "Convert VRC Physbone to ImitatedPhysics and Avatar export for VMCMod",
   "author": {
     "name": "Snow1226",
     "url": "https://github.com/Snow1226/PhysicsConverter"
