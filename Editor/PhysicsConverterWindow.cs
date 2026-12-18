@@ -906,7 +906,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
                     if (bakeAvatar)
                         RemoveBakedComponents(copy);
                     if (replaceShader)
-                        ReplaceParticleShaders(copy);
+                        ReplaceParticleShaders(copy, bakeAvatar ? copy.name + "(Clone)" : copy.name);
                 });
             exportSource = result.Root;
             Selection.activeGameObject = result.Root;
@@ -918,8 +918,30 @@ public sealed class PhysicsConverterWindow : EditorWindow
         }
     }
 
-    private static void ReplaceParticleShaders(GameObject root)
+    private static string CreateMaterialsFolder(string avatarName)
     {
+        // Match NDMF AssetSaver.FilterAssetName for the name passed to BuildContext.
+        foreach (char invalid in Path.GetInvalidFileNameChars())
+            avatarName = avatarName.Replace(invalid, '_');
+        if (System.Text.RegularExpressions.Regex.IsMatch(avatarName, @"(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            avatarName = "_" + avatarName;
+
+        string folder = "Assets";
+        foreach (var part in new[] { "ZZZ_GeneratedAssets", avatarName.Trim(), "Materials" })
+        {
+            string path = folder + "/" + part;
+            if (!AssetDatabase.IsValidFolder(path) &&
+                string.IsNullOrEmpty(AssetDatabase.CreateFolder(folder, part)))
+                throw new IOException($"フォルダを作成できませんでした: {path}");
+            folder = path;
+        }
+        return folder;
+    }
+
+    private static void ReplaceParticleShaders(GameObject root, string avatarName)
+    {
+        string folder = null;
         var replacements = new Dictionary<Material, Material>();
         foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
         {
@@ -977,7 +999,19 @@ public sealed class PhysicsConverterWindow : EditorWindow
                     // Both shaders use the same properties. Preserve shared references within the copy.
                     replacement = new Material(original) { shader = alternative, name = original.name };
                     replacement.CopyPropertiesFromMaterial(original);
-                    Undo.RegisterCreatedObjectUndo(replacement, "Replace Particle Shader");
+                    folder ??= CreateMaterialsFolder(avatarName);
+                    string fileName = original.name;
+                    foreach (char invalid in Path.GetInvalidFileNameChars())
+                        fileName = fileName.Replace(invalid, '_');
+                    if (string.IsNullOrWhiteSpace(fileName) || fileName.StartsWith(".") || fileName.Length > 100)
+                        fileName = $"Material_{replacements.Count}";
+                    string path = AssetDatabase.GenerateUniqueAssetPath($"{folder}/{fileName}.mat");
+                    AssetDatabase.CreateAsset(replacement, path);
+                    if (!AssetDatabase.Contains(replacement))
+                    {
+                        DestroyImmediate(replacement);
+                        throw new IOException($"マテリアルを保存できませんでした: {path}");
+                    }
                     replacements.Add(original, replacement);
                 }
                 materials[i] = replacement;
