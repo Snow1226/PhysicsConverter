@@ -1,10 +1,123 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEngine;
 
 internal static class VmcAvatarExporter
 {
+    private static string CreateMaterialsFolder(string avatarName)
+    {
+        // Match NDMF AssetSaver.FilterAssetName for the name passed to BuildContext.
+        foreach (char invalid in Path.GetInvalidFileNameChars())
+            avatarName = avatarName.Replace(invalid, '_');
+        if (System.Text.RegularExpressions.Regex.IsMatch(avatarName, @"(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            avatarName = "_" + avatarName;
+
+        avatarName = avatarName.Trim();
+        if (string.IsNullOrEmpty(avatarName) || avatarName.StartsWith("."))
+            avatarName = "Avatar";
+        string bakedName = avatarName + "(Clone)";
+        if (AssetDatabase.IsValidFolder($"Assets/ZZZ_GeneratedAssets/{bakedName}/_assets"))
+            avatarName = bakedName;
+
+        string folder = "Assets";
+        foreach (var part in new[] { "ZZZ_GeneratedAssets", avatarName, "Materials" })
+        {
+            string path = folder + "/" + part;
+            if (!AssetDatabase.IsValidFolder(path) &&
+                string.IsNullOrEmpty(AssetDatabase.CreateFolder(folder, part)))
+                throw new IOException($"フォルダを作成できませんでした: {path}");
+            folder = path;
+        }
+        return folder;
+    }
+
+    private static void ReplaceParticleShaders(GameObject root, string avatarName)
+    {
+        string folder = null;
+        var replacements = new Dictionary<Material, Material>();
+        foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
+        {
+            var materials = renderer.sharedMaterials;
+            bool changed = false;
+            for (int i = 0; i < materials.Length; i++)
+            {
+                var original = materials[i];
+                if (!original || !original.shader)
+                    continue;
+                string shaderName;
+                switch (original.shader.name)
+                {
+                    case "Legacy Shaders/Particles/Additive":
+                    case "Legacy/Particles/Additrive":
+                        shaderName = "Legacy/Particles/AdditriveAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/~Additive-Multiply":
+                        shaderName = "Legacy/Particles/AdditiveMultiplyAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Additive (Soft)":
+                        shaderName = "Legacy/Particles/AdditiveSoftAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Alpha Blended":
+                        shaderName = "Legacy/Particles/AlphaBlendedAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Anim Alpha Blended":
+                        shaderName = "Legacy/Particles/AnimAlphaBlendedAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Blend":
+                        shaderName = "Legacy/Particles/BlendAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Multiply (Double)":
+                        shaderName = "Legacy/Particles/MultiplyDoubleAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/Alpha Blended Premultiply":
+                        shaderName = "Legacy/Particles/AlphaBlendedPremultiplyAlternative";
+                        break;
+                    case "Legacy Shaders/Particles/VertexLit Blended":
+                        shaderName = "Legacy/Particles/VertexLitBlendedAlternative";
+                        break;
+                    case "Particles/Standard Unlit":
+                        shaderName = "Particles/Standard UnlitAlternative";
+                        break;
+                    default:
+                        continue;
+                }
+
+                if (!replacements.TryGetValue(original, out var replacement))
+                {
+                    var alternative = Shader.Find(shaderName);
+                    if (!alternative)
+                        throw new InvalidOperationException($"Shader not found: {shaderName}");
+
+                    // Both shaders use the same properties. Preserve shared references within the copy.
+                    replacement = new Material(original) { shader = alternative, name = original.name };
+                    replacement.CopyPropertiesFromMaterial(original);
+                    folder ??= CreateMaterialsFolder(avatarName);
+                    string fileName = original.name;
+                    foreach (char invalid in Path.GetInvalidFileNameChars())
+                        fileName = fileName.Replace(invalid, '_');
+                    if (string.IsNullOrWhiteSpace(fileName) || fileName.StartsWith(".") || fileName.Length > 100)
+                        fileName = $"Material_{replacements.Count}";
+                    string path = AssetDatabase.GenerateUniqueAssetPath($"{folder}/{fileName}.mat");
+                    AssetDatabase.CreateAsset(replacement, path);
+                    if (!AssetDatabase.Contains(replacement))
+                    {
+                        UnityEngine.Object.DestroyImmediate(replacement);
+                        throw new IOException($"マテリアルを保存できませんでした: {path}");
+                    }
+                    replacements.Add(original, replacement);
+                }
+                materials[i] = replacement;
+                changed = true;
+            }
+            if (!changed)
+                continue;
+            renderer.sharedMaterials = materials;
+        }
+    }
+
     public static void Save(GameObject avatar, string destination)
     {
         if (!avatar)
@@ -32,6 +145,7 @@ internal static class VmcAvatarExporter
             string folderGuid = AssetDatabase.CreateFolder("Assets", "__PhysicsConverterExport_" + id);
             if (string.IsNullOrEmpty(folderGuid))
                 throw new IOException("一時Prefab用フォルダーを作成できませんでした。");
+            ReplaceParticleShaders(instance, avatar.name);
             string prefabName = avatar.name;
             foreach (char invalid in Path.GetInvalidFileNameChars())
                 prefabName = prefabName.Replace(invalid, '_');
