@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
@@ -48,7 +48,7 @@ internal static class VrcConstraintConverter
         }
 
         if (converted > 0)
-            warnings.Add("AnimationClip の変換元 Constraint 用カーブは移行されません。該当するアニメーションがある場合はバインドを確認してください。");
+            warnings.Add("Constraint のアニメーション変換は Convert FX Animator が有効な場合の FX 内の VRCScaleConstraint に対応しています。他の Constraint 用カーブは移行されません。");
         return converted;
     }
 

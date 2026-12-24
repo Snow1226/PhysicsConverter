@@ -1,7 +1,7 @@
 {
   "name": "neigerium.physicsconverter",
   "displayName": "PhysicsConverter",
-  "version": "1.1.4",
+  "version": "1.2.0",
   "unity": "2022.3",
   "description": "Convert VRC Physbone to ImitatedPhysics and Avatar export for VMCMod",
   "author": {
@@ -12,7 +12,8 @@
   "licenseUrl": "https://github.com/Snow1226/PhysicsConverter/blob/main/LICENSE",
   "changelogUrl": "https://github.com/Snow1226/PhysicsConverter/CHANGELOG.md",
   "vpmDependencies": {
-    "com.vrchat.avatars": "^3.10.1",
-    "neigerium.imitatedphysics": ">=0.0.1"
+    "com.vrchat.avatars": ">=3.10.6",
+    "neigerium.imitatedphysics": ">=0.2.0",
+    "neigerium.imitateddescriptor": ">=0.0.1"
   }
 }

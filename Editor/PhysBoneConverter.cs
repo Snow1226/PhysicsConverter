@@ -1,10 +1,11 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using VRC.Dynamics;
+using VRC.SDK3.Avatars.Components;
 using VRC.SDK3.Dynamics.PhysBone.Components;
 
 public static class PhysBoneConverter
@@ -15,25 +16,54 @@ public static class PhysBoneConverter
         public int BoneCount { get; }
         public int ColliderCount { get; }
         public int ConstraintCount { get; }
+        public int ContactCount { get; }
+        public int BodySenderCount { get; }
+        public int SpatialAudioCount { get; }
         public IReadOnlyList<string> Warnings { get; }
 
-        internal Result(GameObject root, int bones, int colliders, int constraints, List<string> warnings)
+        internal Result(GameObject root, int bones, int colliders, int constraints, int contacts, int bodySenders, int spatialAudio, List<string> warnings)
         {
             Root = root;
             BoneCount = bones;
             ColliderCount = colliders;
             ConstraintCount = constraints;
+            ContactCount = contacts;
+            BodySenderCount = bodySenders;
+            SpatialAudioCount = spatialAudio;
             Warnings = warnings.AsReadOnly();
         }
     }
 
-    public static Result ConvertCopy(GameObject source, Func<GameObject, GameObject> prepareCopy = null, Action<GameObject> finishCopy = null)
+    private static int ConvertSpatialAudio(GameObject root)
+    {
+        var sources = root.GetComponentsInChildren<VRC.SDKBase.VRC_SpatialAudioSource>(true);
+        foreach (var source in sources)
+        {
+            var target = source.GetComponent<ImitatedSpatialAudioSource>();
+            if (!target) target = Undo.AddComponent<ImitatedSpatialAudioSource>(source.gameObject);
+            Undo.RecordObject(target, "Convert Spatial Audio Source");
+            target.Gain = source.Gain;
+            target.Far = source.Far;
+            target.Near = source.Near;
+            target.VolumetricRadius = source.VolumetricRadius;
+            target.EnableSpatialization = source.EnableSpatialization;
+            target.UseAudioSourceVolumeCurve = source.UseAudioSourceVolumeCurve;
+            target.enabled = source.enabled;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(target);
+            Undo.DestroyObjectImmediate(source);
+        }
+        return sources.Length;
+    }
+
+    public static Result ConvertCopy(GameObject source, Func<GameObject, GameObject> prepareCopy = null, Action<GameObject> finishCopy = null,
+        bool convertContacts = false, bool convertDescriptor = false)
     {
         if (EditorApplication.isPlayingOrWillChangePlaymode)
             throw new InvalidOperationException("Edit Mode で実行してください。");
         if (!source || EditorUtility.IsPersistent(source) || !source.scene.IsValid() || !source.scene.isLoaded)
             throw new ArgumentException("開いているシーンから変換対象を選んでください。", nameof(source));
 
+        var descriptorConverter = convertDescriptor ? new VrcDescriptorConverter(prepareCopy != null) : null;
         Undo.IncrementCurrentGroup();
         int group = Undo.GetCurrentGroup();
         const string operation = "Convert PhysBones to Imitated Physics";
@@ -82,10 +112,6 @@ public static class PhysBoneConverter
 
             var sourceBones = copy.GetComponentsInChildren<VRCPhysBone>(true);
             var sourceColliders = copy.GetComponentsInChildren<VRCPhysBoneCollider>(true);
-            if (sourceBones.Length == 0 && sourceColliders.Length == 0 &&
-                !VrcConstraintConverter.HasConvertibleConstraints(copy))
-                throw new InvalidOperationException("対象の階層に 変換できる PhysBone、PhysBoneCollider、Constraint がありません。");
-    
             var colliderSet = new HashSet<VRCPhysBoneColliderBase>(sourceColliders);
             foreach (var bone in sourceBones)
             {
@@ -130,18 +156,31 @@ public static class PhysBoneConverter
                 Undo.DestroyObjectImmediate(old);
 
             int constraints = VrcConstraintConverter.Convert(copy, warnings);
-            if (bones.Length == 0 && colliders.Length == 0 && constraints == 0)
+            int bodySenders = 0;
+            int contacts = convertContacts ? VrcContactConverter.Convert(copy, warnings, out bodySenders) : 0;
+            // Convert FX Animator also covers audio sources added during BakeAvatar.
+            int spatialAudio = convertDescriptor ? ConvertSpatialAudio(copy) : 0;
+            var descriptor = convertDescriptor ? copy.GetComponent<VRCAvatarDescriptor>() : null;
+            if (descriptor) descriptorConverter.Convert(descriptor, warnings);
+            if (!descriptor && bones.Length == 0 && colliders.Length == 0 && constraints == 0 && contacts == 0 && bodySenders == 0 && spatialAudio == 0)
+            {
+                if (warnings.Count == 0)
+                    warnings.Add("対象の階層に変換できるコンポーネントがありません。Convert Option を確認してください。");
                 throw new InvalidOperationException(string.Join("\n", warnings));
+            }
 
             ImitatedColliderArmatureBinding.Refresh(copy.transform);
+            // Hand colliders still need the VRC descriptor until the completion callback runs.
             finishCopy?.Invoke(copy);
+            if (descriptor) Undo.DestroyObjectImmediate(descriptor);
             Undo.FlushUndoRecordObjects();
             EditorSceneManager.MarkSceneDirty(copy.scene);
             Undo.CollapseUndoOperations(group);
-            return new Result(copy, bones.Length, colliders.Length, constraints, warnings);
+            return new Result(copy, bones.Length, colliders.Length, constraints, contacts, bodySenders, spatialAudio, warnings);
         }
         catch
         {
+            descriptorConverter?.Rollback();
             Undo.RevertAllDownToGroup(group);
             throw;
         }

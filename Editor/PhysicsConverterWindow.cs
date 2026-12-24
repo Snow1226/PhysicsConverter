@@ -7,13 +7,15 @@ using UnityEditor;
 using UnityEngine;
 using UnityEngine.Networking;
 
-public sealed class PhysicsConverterWindow : EditorWindow
+public sealed partial class PhysicsConverterWindow : EditorWindow
 {
     [SerializeField] private GameObject source;
     [SerializeField] private GameObject exportSource;
     [SerializeField] private bool bakeModularAvatar = true;
     [SerializeField] private bool addHandCollider = true;
     [SerializeField] private bool addGrabController = true;
+    [UnityEngine.Serialization.FormerlySerializedAs("convertContacts")]
+    [SerializeField] private bool convertFxAnimator = true;
     private PhysBoneConverter.Result result;
     private string error;
     private Vector2 scroll;
@@ -54,7 +56,8 @@ public sealed class PhysicsConverterWindow : EditorWindow
     private enum MainSection
     {
         ConvertAndExport,
-        ModRuntimeInstall
+        ModRuntimeInstall,
+        ExpressionTest
     }
 
     private enum WindowMode
@@ -73,6 +76,9 @@ public sealed class PhysicsConverterWindow : EditorWindow
     private const string _imitatedPhysicsVersionURL = "https://raw.githubusercontent.com/Snow1226/ImitatedPhysics/refs/heads/main/package.json";
     private static PackageVersion _currentImitatedPhysicsVersion;
     private static PackageVersion _latestImitatedPhysicsVersion;
+    private const string _imitatedDescriptorVersionURL = "https://raw.githubusercontent.com/Snow1226/ImitatedDescriptor/refs/heads/main/package.json";
+    private static PackageVersion _currentImitatedDescriptorVersion;
+    private static PackageVersion _latestImitatedDescriptorVersion;
     private static GUIStyle _versionButtonStyle;
     private bool versionRequestStarted;
 
@@ -93,6 +99,8 @@ public sealed class PhysicsConverterWindow : EditorWindow
         scroll = EditorGUILayout.BeginScrollView(scroll);
         if (selectedSection == MainSection.ConvertAndExport)
             DrawConvertAndExport();
+        else if (selectedSection == MainSection.ExpressionTest)
+            DrawExpressionTest();
         else
             DrawModRuntimeInstall();
         EditorGUILayout.EndScrollView();
@@ -103,6 +111,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
         using (new GUILayout.HorizontalScope(EditorStyles.helpBox))
         {
             DrawMainSectionButton("Convert＆Export", MainSection.ConvertAndExport);
+            DrawMainSectionButton("Expression Test", MainSection.ExpressionTest);
             DrawMainSectionButton("Mod/Runtime Install", MainSection.ModRuntimeInstall);
         }
     }
@@ -123,12 +132,15 @@ public sealed class PhysicsConverterWindow : EditorWindow
         {
             alignment = TextAnchor.MiddleCenter,
             wordWrap = false,
-            padding = new RectOffset(8, 8, 4, 4)
+            fontSize = position.width < 450f ? 10 : EditorStyles.boldLabel.fontSize,
+            padding = new RectOffset(1, 1, 4, 4)
         };
         style.normal.textColor = selected ? Color.white : EditorStyles.label.normal.textColor;
         if (GUI.Button(rect, label, style) && selectedSection != section)
         {
+            if (selectedSection == MainSection.ExpressionTest) EndExpressionTest();
             selectedSection = section;
+            if (section == MainSection.ExpressionTest) RefreshExpressionTest();
             scroll = Vector2.zero;
             GUI.FocusControl(null);
             Repaint();
@@ -384,6 +396,12 @@ public sealed class PhysicsConverterWindow : EditorWindow
                 GetVersionText(_currentImitatedPhysicsVersion, _latestImitatedPhysicsVersion ?? _currentImitatedPhysicsVersion))).x);
             versionBoxCount++;
         }
+        if (_currentImitatedDescriptorVersion != null)
+        {
+            versionBoxWidth = Mathf.Max(versionBoxWidth, GetVersionButtonStyle().CalcSize(new GUIContent("ImitatedDescriptor\n" +
+                GetVersionText(_currentImitatedDescriptorVersion, _latestImitatedDescriptorVersion ?? _currentImitatedDescriptorVersion))).x);
+            versionBoxCount++;
+        }
         bool stackVersionBoxes = versionBoxWidth * versionBoxCount + 225f > position.width;
         using (new GUILayout.HorizontalScope())
         {
@@ -394,7 +412,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
                 padding = new RectOffset(4, 10, 0, 0)
             };
             GUILayout.Label("Physics Converter", titleStyle,
-                GUILayout.Width(195f), GUILayout.Height(stackVersionBoxes ? Mathf.Max(64f, versionBoxCount * 52f) : 64f));
+                GUILayout.Width(195f), GUILayout.Height(stackVersionBoxes ? Mathf.Max(64f, versionBoxCount * 44f) : 64f));
             GUILayout.FlexibleSpace();
             if (stackVersionBoxes)
                 GUILayout.BeginVertical(GUILayout.Width(versionBoxWidth));
@@ -405,6 +423,9 @@ public sealed class PhysicsConverterWindow : EditorWindow
             if (_currentImitatedPhysicsVersion != null)
                 DrawVersionButton("ImitatedPhysics", _currentImitatedPhysicsVersion,
                     _latestImitatedPhysicsVersion ?? _currentImitatedPhysicsVersion, versionBoxWidth);
+            if (_currentImitatedDescriptorVersion != null)
+                DrawVersionButton("ImitatedDescriptor", _currentImitatedDescriptorVersion,
+                    _latestImitatedDescriptorVersion ?? _currentImitatedDescriptorVersion, versionBoxWidth);
             if (stackVersionBoxes)
                 GUILayout.EndVertical();
             else
@@ -435,6 +456,8 @@ public sealed class PhysicsConverterWindow : EditorWindow
             bakeModularAvatar = EditorGUILayout.ToggleLeft("Modular Avatar BakeAvatar", bakeModularAvatar);
             addHandCollider = EditorGUILayout.ToggleLeft("Add HandCollider", addHandCollider);
             addGrabController = EditorGUILayout.ToggleLeft("Add GrabController", addGrabController);
+            convertFxAnimator = EditorGUILayout.ToggleLeft(new GUIContent("Convert FX + Locomotion",
+                "Contact（Body Sender を含む）、Descriptor、Menu、Parameters、Spatial Audio Source、FX と Base (Locomotion) の VRC Behaviour を Imitated に変換します。"), convertFxAnimator);
             EditorGUILayout.Space(10f);
 
             bool playing = EditorApplication.isPlayingOrWillChangePlaymode;
@@ -456,8 +479,11 @@ public sealed class PhysicsConverterWindow : EditorWindow
             if (result != null && result.Root)
             {
                 EditorGUILayout.HelpBox(
-                    $"{result.Root.name} に PhysBone {result.BoneCount} 件、コライダー {result.ColliderCount} 件、Constraint {result.ConstraintCount} 件を移行しました。",
+                    $"{result.Root.name} に PhysBone {result.BoneCount} 件、コライダー {result.ColliderCount} 件、Constraint {result.ConstraintCount} 件、Contact {result.ContactCount} 件、Spatial Audio {result.SpatialAudioCount} 件を移行しました。Body Sender {result.BodySenderCount} 件を追加しました。",
                     MessageType.Info);
+                var converted = result.Root.GetComponent<ImitatedDescriptor>();
+                if (converted && converted.locomotion)
+                    EditorGUILayout.ObjectField("Locomotion", converted.locomotion, typeof(RuntimeAnimatorController), false);
                 foreach (string warning in result.Warnings)
                     EditorGUILayout.HelpBox(warning, MessageType.Warning);
             }
@@ -566,6 +592,8 @@ public sealed class PhysicsConverterWindow : EditorWindow
         public bool bakeModularAvatar = true;
         public bool addHandCollider = true;
         public bool addGrabController = true;
+        // Keep the existing JSON key so previous opt-outs survive the UI rename.
+        public bool convertContacts = true;
     }
 
     private void LoadConvertOptions()
@@ -583,6 +611,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
             bakeModularAvatar = options.bakeModularAvatar;
             addHandCollider = options.addHandCollider;
             addGrabController = options.addGrabController;
+            convertFxAnimator = options.convertContacts;
         }
         catch (Exception exception)
         {
@@ -593,8 +622,43 @@ public sealed class PhysicsConverterWindow : EditorWindow
     private static string ChildSelectionPath => Path.GetFullPath(
         Path.Combine(Application.dataPath, "../UserSettings/PhysicsConverterChildSelection.json"));
 
+    private void OnExpressionPlayModeChanged(PlayModeStateChange state)
+    {
+        if (state == PlayModeStateChange.EnteredPlayMode || state == PlayModeStateChange.EnteredEditMode)
+            QueueExpressionRefresh();
+    }
+
+    private void QueueExpressionRefresh()
+    {
+        EditorApplication.delayCall -= RefreshExpressionTest;
+        if (selectedSection == MainSection.ExpressionTest)
+            EditorApplication.delayCall += RefreshExpressionTest;
+    }
+
+    private void RefreshExpressionTest()
+    {
+        if (!this || selectedSection != MainSection.ExpressionTest) return;
+        // Resolve scene references after the play-mode scene and window have reloaded.
+        if (!expressionTarget || EditorUtility.IsPersistent(expressionTarget) ||
+            !expressionTarget.gameObject.scene.isLoaded)
+        {
+            expressionTarget = FindExpressionTarget(exportSource) ?? FindExpressionTarget(Selection.activeGameObject)
+                ?? FindExpressionTarget(source);
+            if (!expressionTarget)
+            {
+                var candidates = UnityEngine.Object.FindObjectsOfType<ImitatedDescriptor>();
+                if (candidates.Length == 1) expressionTarget = candidates[0];
+            }
+        }
+        scroll = Vector2.zero;
+        expressionWarning = null;
+        Repaint();
+    }
+
     private void OnEnable()
     {
+        EditorApplication.playModeStateChanged += OnExpressionPlayModeChanged;
+        QueueExpressionRefresh();
         titleContent = new GUIContent("Physics Converter");
         LoadCheckedChildNames();
         LoadConvertOptions();
@@ -677,6 +741,9 @@ public sealed class PhysicsConverterWindow : EditorWindow
 
     private void OnDisable()
     {
+        EditorApplication.playModeStateChanged -= OnExpressionPlayModeChanged;
+        EditorApplication.delayCall -= RefreshExpressionTest;
+        EndExpressionTest();
         vmcInstallCancellation?.Cancel();
         warudoInstallCancellation?.Cancel();
         StopReleaseVersionRequests();
@@ -747,7 +814,8 @@ public sealed class PhysicsConverterWindow : EditorWindow
                 {
                     bakeModularAvatar = bakeModularAvatar,
                     addHandCollider = addHandCollider,
-                    addGrabController = addGrabController
+                    addGrabController = addGrabController,
+                    convertContacts = convertFxAnimator
                 }
             };
             settings.objectNames.Sort(StringComparer.Ordinal);
@@ -829,7 +897,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
             ? new Color(0.95f, 0.25f, 0.25f)
             : new Color(0.24f, 0.52f, 0.94f);
         GUILayout.Box(packageName + "\n" + GetVersionText(currentVersion, latestVersion),
-            style, GUILayout.Width(width), GUILayout.Height(48f));
+            style, GUILayout.Width(width), GUILayout.Height(40f));
     }
 
     private static GUIStyle GetVersionButtonStyle()
@@ -839,10 +907,10 @@ public sealed class PhysicsConverterWindow : EditorWindow
 
         _versionButtonStyle = new GUIStyle(EditorStyles.helpBox)
         {
-            fontSize = 13,
+            fontSize = 11,
             alignment = TextAnchor.MiddleCenter,
             wordWrap = false,
-            padding = new RectOffset(10, 10, 6, 6)
+            padding = new RectOffset(7, 7, 4, 4)
         };
 
         return _versionButtonStyle;
@@ -856,6 +924,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
         bool bakeAvatar = bakeModularAvatar;
         bool handColliders = addHandCollider;
         bool grabControllers = addGrabController;
+        bool fxAnimator = convertFxAnimator;
         var namesToDelete = new HashSet<string>(checkedChildNames, StringComparer.Ordinal);
         converting = true;
         EditorApplication.delayCall += () =>
@@ -864,7 +933,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
                 return;
             try
             {
-                ConvertSelected(target, bakeAvatar, namesToDelete, handColliders, grabControllers);
+                ConvertSelected(target, bakeAvatar, namesToDelete, handColliders, grabControllers, fxAnimator);
             }
             finally
             {
@@ -874,7 +943,7 @@ public sealed class PhysicsConverterWindow : EditorWindow
         };
     }
 
-    private void ConvertSelected(GameObject target, bool bakeAvatar, HashSet<string> namesToDelete, bool handColliders, bool grabControllers)
+    private void ConvertSelected(GameObject target, bool bakeAvatar, HashSet<string> namesToDelete, bool handColliders, bool grabControllers, bool fxAnimator)
     {
         result = null;
         error = null;
@@ -899,8 +968,9 @@ public sealed class PhysicsConverterWindow : EditorWindow
                         AddGrabControllers(copy);
                     if (bakeAvatar)
                         RemoveBakedComponents(copy);
-                });
+                }, convertContacts: fxAnimator, convertDescriptor: fxAnimator);
             exportSource = result.Root;
+            expressionTarget = FindExpressionTarget(exportSource);
             Selection.activeGameObject = result.Root;
             EditorGUIUtility.PingObject(result.Root);
         }
@@ -1031,12 +1101,15 @@ public sealed class PhysicsConverterWindow : EditorWindow
     {
         _currentVersion = null;
         _currentImitatedPhysicsVersion = null;
+        _currentImitatedDescriptorVersion = null;
         foreach (var package in UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages())
         {
             if (package.name == "neigerium.physicsconverter")
                 _currentVersion = ReadLocalPackageVersion(package);
             else if (package.name == "neigerium.imitatedphysics")
                 _currentImitatedPhysicsVersion = ReadLocalPackageVersion(package);
+            else if (package.name == "neigerium.imitateddescriptor")
+                _currentImitatedDescriptorVersion = ReadLocalPackageVersion(package);
         }
     }
 
@@ -1083,6 +1156,18 @@ public sealed class PhysicsConverterWindow : EditorWindow
                 //parse
 
                 _latestImitatedPhysicsVersion = JsonUtility.FromJson<PackageVersion>(versionJson);
+            }
+        }
+        using (UnityWebRequest webRequest = UnityWebRequest.Get(_imitatedDescriptorVersionURL))
+        {
+            webRequest.timeout = 10;
+            yield return webRequest.SendWebRequest();
+            if (webRequest.result == UnityWebRequest.Result.Success)
+            {
+                var versionJson = webRequest.downloadHandler.text;
+
+
+                _latestImitatedDescriptorVersion = JsonUtility.FromJson<PackageVersion>(versionJson);
             }
         }
 

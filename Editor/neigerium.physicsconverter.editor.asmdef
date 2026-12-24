@@ -2,6 +2,7 @@
     "name": "neigerium.physicsconverter",
     "rootNamespace": "",
     "references": [
+        "GUID:44ecd28b1bfa91743923d17c59d7a21c",
         "GUID:62ced99b048af7f4d8dfe4bed8373d76",
         "GUID:a462ac87cc773634185d5fe96185b8b8",
         "GUID:ad1b4ae1d7d1d464cb55273457911063",

@@ -118,6 +118,65 @@ internal static class VmcAvatarExporter
         }
     }
 
+    // VMC can unload the bundle immediately after loading its prefab. Lazy or streaming
+    // audio can no longer open its FSB at that point, including clips referenced only by FX.
+    private static AssetBundleManifest BuildWithAudio(string folder, AssetBundleBuild build, string prefab)
+    {
+        var originals = new Dictionary<string, (bool background, bool standalone, AudioImporterSampleSettings settings)>();
+        try
+        {
+            foreach (string path in AssetDatabase.GetDependencies(prefab, true))
+            {
+                if (!(AssetImporter.GetAtPath(path) is AudioImporter audio)) continue;
+                bool standalone = audio.ContainsSampleSettingsOverride("Standalone");
+                var settings = standalone ? audio.GetOverrideSampleSettings("Standalone") : audio.defaultSampleSettings;
+                if (!audio.loadInBackground && settings.preloadAudioData && settings.loadType != AudioClipLoadType.Streaming)
+                    continue;
+
+                originals.Add(path, (audio.loadInBackground, standalone, settings));
+                settings.preloadAudioData = true;
+                if (settings.loadType == AudioClipLoadType.Streaming)
+                    settings.loadType = AudioClipLoadType.CompressedInMemory;
+                ApplyAudioSettings(audio, false, standalone, settings);
+            }
+
+            return BuildPipeline.BuildAssetBundles(folder, new[] { build },
+                BuildAssetBundleOptions.None, BuildTarget.StandaloneWindows);
+        }
+        finally
+        {
+            List<Exception> errors = null;
+            foreach (var pair in originals)
+            {
+                try
+                {
+                    var saved = pair.Value;
+                    ApplyAudioSettings((AudioImporter)AssetImporter.GetAtPath(pair.Key),
+                        saved.background, saved.standalone, saved.settings);
+                }
+                catch (Exception error)
+                {
+                    errors ??= new List<Exception>();
+                    errors.Add(new IOException("音声のインポート設定を復元できませんでした: " + pair.Key, error));
+                }
+            }
+            if (errors != null) throw new AggregateException(errors);
+        }
+    }
+
+    private static void ApplyAudioSettings(AudioImporter audio, bool background, bool standalone,
+        AudioImporterSampleSettings settings)
+    {
+        if (standalone)
+        {
+            if (!audio.SetOverrideSampleSettings("Standalone", settings))
+                throw new IOException("Standalone の音声設定を変更できませんでした: " + audio.assetPath);
+        }
+        else audio.defaultSampleSettings = settings;
+        audio.loadInBackground = background;
+        audio.SaveAndReimport();
+    }
+
     public static void Save(GameObject avatar, string destination)
     {
         if (!avatar)
@@ -138,6 +197,9 @@ internal static class VmcAvatarExporter
             EditorUtility.DisplayProgressBar("Export for VMC Mod", "Avatar のPrefabを作成しています…", 0.1f);
             instance = UnityEngine.Object.Instantiate(avatar);
             instance.name = avatar.name;
+            // Only the exported copy delegates the body to VMC.
+            if (instance.TryGetComponent<ImitatedDescriptor>(out var descriptor))
+                descriptor.fxMode = ImitatedDescriptor.FxMode.External;
             var animator = instance.GetComponent<Animator>();
             if (animator)
                 animator.runtimeAnimatorController = null;
@@ -163,8 +225,7 @@ internal static class VmcAvatarExporter
                 assetNames = new[] { prefabPath }
             };
             EditorUtility.DisplayProgressBar("Export for VMC Mod", "AssetBundleをビルドしています…", 0.4f);
-            var manifest = BuildPipeline.BuildAssetBundles(buildFolder, new[] { build },
-                BuildAssetBundleOptions.None, BuildTarget.StandaloneWindows);
+            var manifest = BuildWithAudio(buildFolder, build, prefabPath);
             string bundlePath = Path.Combine(buildFolder, bundleName);
             if (!manifest || !File.Exists(bundlePath))
                 throw new IOException("Avatar のAssetBundleビルドに失敗しました。Consoleを確認してください。");

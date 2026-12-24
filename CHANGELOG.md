@@ -1,3 +1,8 @@
+## v.1.2.0
+- VRC Contact Sender/Receiver代替のImitated Contactを変換内容に追加。
+- VRC Avatar Descriptor代替のImitated Descriptorを変換内容に追加。
+- Expressionメニュー代替の追加
+
 ## v.1.1.4
 - パーティクルシェーダー差し替えをExport時のみに変更
 
